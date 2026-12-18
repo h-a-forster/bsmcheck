@@ -57,6 +57,14 @@ def _stable_log_ratio(a: float, b: float) -> float:
     return math.log(a / b)
 
 
+def _geom_mean(a: float, b: float) -> float:
+    """Compute sqrt(a * b) with single rounding in normal range and without overflow/underflow."""
+    prod = a * b
+    if math.isfinite(prod) and prod > 1e-300:
+        return math.sqrt(prod)
+    return math.sqrt(a) * math.sqrt(b)
+
+
 def normalized_black_otm_float64(abs_x: float, s: float) -> float:
     """Tail-stabilized float64 undiscounted OTM Black price normalized by sqrt(F * K).
 
@@ -213,7 +221,7 @@ def stabilized_black76_price(
 
     x = _stable_log_ratio(F, K)
     s = sigma * math.sqrt(T)
-    otm_undisc = math.sqrt(F * K) * normalized_black_otm_float64(abs(x), s)
+    otm_undisc = _geom_mean(F, K) * normalized_black_otm_float64(abs(x), s)
 
     is_otm = (is_call and F <= K) or ((not is_call) and F >= K)
     if is_otm:
@@ -248,7 +256,7 @@ def stabilized_bsm_price(
     s = sigma * math.sqrt(T)
     df = math.exp(-r * T)
     F = S * math.exp((r - q) * T)
-    otm_undisc = math.sqrt(F * K) * normalized_black_otm_float64(abs(x), s)
+    otm_undisc = _geom_mean(F, K) * normalized_black_otm_float64(abs(x), s)
 
     is_otm = (is_call and x <= 0.0) or ((not is_call) and x >= 0.0)
     if is_otm:

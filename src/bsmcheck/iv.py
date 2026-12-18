@@ -17,10 +17,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 from scipy.optimize import brentq
-from scipy.special import erfcinv, erfinv
+from scipy.special import erfcinv, erfcx, erfinv
 from scipy.stats import norm
 
 from bsmcheck.pricing import (
+    _geom_mean,
     _stable_log_ratio,
     naive_black76_price,
     normalized_black_otm_float64,
@@ -52,21 +53,35 @@ def _prepare_forward_and_otm(
     q: float,
     is_call: bool,
     model: Literal["bsm", "black76"],
-) -> tuple[float, float, float, float, float]:
-    """Return (F, df, abs_x, beta_target, scale) or raise ValueError if outside bounds."""
+) -> tuple[float, float, float, float, float, float, float]:
+    """Return (F, df, abs_x, beta_target, log_beta_target, rem_target, scale) or raise ValueError."""
+    if model not in ("bsm", "black76"):
+        raise ValueError(f"Unknown model {model!r}; expected 'bsm' or 'black76'.")
+    if not all(math.isfinite(v) for v in (target_price, S_or_F, K, T, r, q)):
+        raise ValueError("All numeric inputs must be finite.")
     if S_or_F <= 0.0 or K <= 0.0 or T <= 0.0:
         raise ValueError("Underlying, strike K, and expiry T must be positive.")
     df = math.exp(-r * T)
     F = S_or_F * math.exp((r - q) * T) if model == "bsm" else S_or_F
     x = _stable_log_ratio(S_or_F, K) + (r - q) * T if model == "bsm" else _stable_log_ratio(F, K)
     intrinsic = df * K * (max(math.expm1(x), 0.0) if is_call else max(-math.expm1(x), 0.0))
-    upper = df * (F if is_call else K)
-    if not math.isfinite(target_price) or target_price <= intrinsic or target_price >= upper:
+    upper = S_or_F * math.exp(-q * T) if model == "bsm" and is_call else df * (F if is_call else K)
+    if not (math.isfinite(F) and math.isfinite(df) and math.isfinite(intrinsic) and math.isfinite(upper)):
+        raise ValueError("Overflow in forward or discount factor.")
+    if target_price <= intrinsic or target_price >= upper:
         raise ValueError("Target price is outside strict no-arbitrage bounds.")
-    otm_undisc = (target_price - intrinsic) / df
-    scale = math.sqrt(F * K)
+    otm_disc = target_price - intrinsic
+    scale = _geom_mean(F, K)
+    otm_undisc = otm_disc / df
     beta_target = otm_undisc / scale
-    return F, df, abs(x), beta_target, scale
+    # Full 53-bit log(beta_target) in normal range; underflow-free log arithmetic for subnormals
+    if beta_target > 1e-290:
+        log_beta_target = math.log(beta_target)
+    else:
+        log_beta_target = math.log(otm_disc) + r * T - 0.5 * (math.log(F) + math.log(K))
+    # Cancellation-free upper-bound gap (beta_max - beta_target) = (upper - target_price) / (df * scale)
+    rem_target = ((upper - target_price) / df) / scale
+    return F, df, abs(x), beta_target, log_beta_target, rem_target, scale
 
 
 def iv_newton_naive(
@@ -84,7 +99,7 @@ def iv_newton_naive(
 ) -> IVResult:
     """Textbook unbracketed Newton-Raphson solver using naive norm.cdf pricer."""
     try:
-        F, df, _, _, _ = _prepare_forward_and_otm(target_price, S_or_F, K, T, r, q, is_call, model)
+        F, df, _, _, _, _, _ = _prepare_forward_and_otm(target_price, S_or_F, K, T, r, q, is_call, model)
     except ValueError as exc:
         return IVResult(math.nan, False, 0, str(exc))
 
@@ -97,7 +112,7 @@ def iv_newton_naive(
             return IVResult(math.nan, False, it, "diverged_out_of_domain")
         price = naive_black76_price(F, K, T, r, sigma, is_call=is_call)
         diff = price - target_price
-        if abs(diff) <= tol * max(target_price, 1e-300):
+        if abs(diff) <= tol * target_price:
             return IVResult(sigma, True, it, "ok")
 
         s = sigma * sqrt_t
@@ -134,7 +149,7 @@ def iv_brentq(
 ) -> IVResult:
     """Safeguarded Brent root-finder (`scipy.optimize.brentq`) on raw stabilized price."""
     try:
-        F, _, _, _, _ = _prepare_forward_and_otm(target_price, S_or_F, K, T, r, q, is_call, model)
+        F, _, _, _, _, _, _ = _prepare_forward_and_otm(target_price, S_or_F, K, T, r, q, is_call, model)
     except ValueError as exc:
         return IVResult(math.nan, False, 0, str(exc))
 
@@ -207,7 +222,7 @@ def iv_halley_rational(
 ) -> IVResult:
     """Safeguarded third-order Halley solver on raw normalized stabilized OTM price."""
     try:
-        _, _, abs_x, beta_target, _ = _prepare_forward_and_otm(
+        _, _, abs_x, beta_target, log_beta_target, rem_target, _ = _prepare_forward_and_otm(
             target_price, S_or_F, K, T, r, q, is_call, model
         )
     except ValueError as exc:
@@ -215,12 +230,18 @@ def iv_halley_rational(
 
     sqrt_t = math.sqrt(T)
     if abs_x == 0.0:
-        s = (
-            2.0 * _SQRT_2 * float(erfcinv(1.0 - beta_target))
-            if beta_target > 0.5
-            else 2.0 * _SQRT_2 * float(erfinv(beta_target))
-        )
-        return IVResult(s / sqrt_t, math.isfinite(s) and s > 0.0, 1, "ok")
+        if beta_target > 0.5:
+            s = 2.0 * _SQRT_2 * float(erfcinv(rem_target))
+        elif beta_target < 1e-10:
+            s = math.exp(log_beta_target + 0.5 * math.log(2.0 * math.pi))
+        else:
+            s = 2.0 * _SQRT_2 * float(erfinv(beta_target))
+        iv_val = s / sqrt_t
+        ok = math.isfinite(iv_val) and iv_val > 0.0
+        return IVResult(iv_val if ok else math.nan, ok, 1, "ok" if ok else "iv_underflow")
+
+    if beta_target <= 0.0:
+        return IVResult(math.nan, False, 0, "beta_underflow")
 
     s = _initial_s_guess_raw(abs_x, beta_target)
     s_lo = 0.0
@@ -234,7 +255,7 @@ def iv_halley_rational(
         else:
             s_hi = min(s_hi, s)
 
-        if abs(diff) <= tol * max(beta_target, 1e-300):
+        if abs(diff) <= tol * beta_target:
             return IVResult(s / sqrt_t, True, it, "ok")
         if math.isfinite(s_hi) and s_lo > 0.0 and (s_hi - s_lo) <= tol * max(s, 1e-15):
             return IVResult(s / sqrt_t, True, it, "ok")
@@ -271,7 +292,9 @@ def iv_halley_rational(
             else:
                 s_next = s * 2.0
 
-        if abs(s_next - s) <= tol * max(s, 1e-15):
+        if abs(s_next - s) <= tol * max(s, 1e-15) and (
+            abs(diff) <= 1e-6 * beta_target or (math.isfinite(s_hi) and s_lo > 0.0 and (s_hi - s_lo) <= 1e-6 * s)
+        ):
             return IVResult(s_next / sqrt_t, True, it, "ok")
         s = s_next
 
@@ -295,13 +318,13 @@ def iv_log_halley_branch(
     - Exact closed-form ATM (`abs_x == 0`) via `erfinv`/`erfcinv`.
     - Lower branch (`beta_target < beta_c`, below inflection point `s_c = sqrt(2*|x|)`):
       Solves `ln(beta(s)) = ln(beta_target)` using exact underflow-free `(log_beta, vega/beta)`
-      and 3rd-order Halley updates. Remains accurate even when raw option prices are 1e-250.
+      and 3rd-order Halley updates. Remains accurate even when raw option prices are subnormal (~5e-324).
     - Upper branch (`beta_target >= beta_c`):
       Uses complementary log transform `ln(beta_max - beta(s))` near the upper asymptote and
       direct Halley near the inflection point, with strict bracket safeguarding.
     """
     try:
-        _, _, abs_x, beta_target, _ = _prepare_forward_and_otm(
+        _, _, abs_x, beta_target, log_beta_target, rem_target, _ = _prepare_forward_and_otm(
             target_price, S_or_F, K, T, r, q, is_call, model
         )
     except ValueError as exc:
@@ -309,15 +332,17 @@ def iv_log_halley_branch(
 
     sqrt_t = math.sqrt(T)
     if abs_x == 0.0:
-        s = (
-            2.0 * _SQRT_2 * float(erfcinv(1.0 - beta_target))
-            if beta_target > 0.5
-            else 2.0 * _SQRT_2 * float(erfinv(beta_target))
-        )
-        return IVResult(s / sqrt_t, math.isfinite(s) and s > 0.0, 1, "ok")
+        if beta_target > 0.5:
+            s = 2.0 * _SQRT_2 * float(erfcinv(rem_target))
+        elif beta_target < 1e-10:
+            s = math.exp(log_beta_target + 0.5 * math.log(2.0 * math.pi))
+        else:
+            s = 2.0 * _SQRT_2 * float(erfinv(beta_target))
+        iv_val = s / sqrt_t
+        ok = math.isfinite(iv_val) and iv_val > 0.0
+        return IVResult(iv_val if ok else math.nan, ok, 1, "ok" if ok else "iv_underflow")
 
     s_c = math.sqrt(2.0 * abs_x)
-    log_beta_target = math.log(beta_target)
     log_beta_c, _ = normalized_black_otm_log_and_ratio(abs_x, s_c)
 
     if log_beta_target <= log_beta_c:
@@ -360,15 +385,17 @@ def iv_log_halley_branch(
             if not (s_lo < s_next < s_hi):
                 s_next = 0.5 * (s_lo + s_hi)
 
-            if abs(s_next - s) <= tol * max(s, 1e-15):
+            if abs(s_next - s) <= tol * max(s, 1e-15) and (
+                abs(g) <= 1e-6 or (s_lo > 0.0 and (s_hi - s_lo) <= 1e-6 * s)
+            ):
                 return IVResult(s_next / sqrt_t, True, it, "ok")
             s = s_next
 
-        return IVResult(s / sqrt_t, abs(log_beta - log_beta_target) <= 1e-10, max_iter, "max_iter")
+        conv = abs(log_beta - log_beta_target) <= 1e-10
+        return IVResult(s / sqrt_t, conv, max_iter, "ok" if conv else "max_iter")
 
     # UPPER BRANCH: s >= s_c
     beta_max = math.exp(-0.5 * abs_x)
-    rem_target = beta_max - beta_target
     if rem_target <= 0.0:
         return IVResult(math.nan, False, 0, "at_upper_bound")
 
@@ -377,7 +404,7 @@ def iv_log_halley_branch(
     arg = min(max(rem_target / beta_max, 1e-300), 1.0)
     s = max(2.0 * _SQRT_2 * float(erfcinv(arg)), s_c * 1.001)
 
-    use_comp_log = beta_target > 0.5 * beta_max
+    use_comp_log = rem_target < 0.5 * beta_max
     log_rem_target = math.log(rem_target) if use_comp_log else 0.0
 
     for it in range(1, max_iter + 1):
@@ -389,9 +416,7 @@ def iv_log_halley_branch(
         if use_comp_log:
             # beta_max - beta = 0.5 * exp(expo) * [erfcx((t-h)/sqrt2) + erfcx((h+t)/sqrt2)] for t > h
             if t_val >= h_val:
-                from scipy.special import erfcx as _erfcx
-
-                rem_sum = float(_erfcx((t_val - h_val) / _SQRT_2) + _erfcx((h_val + t_val) / _SQRT_2))
+                rem_sum = float(erfcx((t_val - h_val) / _SQRT_2) + erfcx((h_val + t_val) / _SQRT_2))
                 log_rem = expo + math.log(0.5 * rem_sum)
                 # f(s) = -log_rem - (-log_rem_target) = log_rem_target - log_rem (strictly increasing in s)
                 f = log_rem_target - log_rem
@@ -417,6 +442,7 @@ def iv_log_halley_branch(
             denom = 1.0 - 0.5 * newton_step * f2_over_f1
             step = newton_step / denom if denom > 0.1 else newton_step
             s_next = s - step
+            res_ok = abs(f) <= 1e-6
         else:
             beta = normalized_black_otm_float64(abs_x, s)
             diff = beta - beta_target
@@ -425,7 +451,7 @@ def iv_log_halley_branch(
             else:
                 s_hi = min(s_hi, s)
 
-            if abs(diff) <= tol * max(beta_target, 1e-300) or (
+            if abs(diff) <= tol * beta_target or (
                 math.isfinite(s_hi) and (s_hi - s_lo) <= tol * max(s, 1e-15)
             ):
                 return IVResult(s / sqrt_t, True, it, "ok")
@@ -438,11 +464,14 @@ def iv_log_halley_branch(
                 denom = 1.0 - 0.5 * newton_step * v_prime_over_v
                 step = newton_step / denom if denom > 0.1 else newton_step
                 s_next = s - step
+            res_ok = abs(diff) <= 1e-6 * beta_target
 
         if not (s_lo < s_next < s_hi):
             s_next = 0.5 * (s_lo + s_hi) if math.isfinite(s_hi) else s * 2.0
 
-        if abs(s_next - s) <= tol * max(s, 1e-15):
+        if abs(s_next - s) <= tol * max(s, 1e-15) and (
+            res_ok or (math.isfinite(s_hi) and (s_hi - s_lo) <= 1e-6 * s)
+        ):
             return IVResult(s_next / sqrt_t, True, it, "ok")
         s = s_next
 

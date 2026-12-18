@@ -320,7 +320,7 @@ def make_fig4(summary: dict, curves: dict) -> None:
         "CRR_100": (-118, -18),
         "LR_101": (12, 8),
         "CRR_500": (-124, -14),
-        "LR_501": (-55, 22),
+        "LR_501": (12, 10),
     }
 
     # Compute true non-dominated Pareto frontier (minimize median_us AND mae_bps)
@@ -363,7 +363,7 @@ def make_fig4(summary: dict, curves: dict) -> None:
     ax2.set_xlabel("Median Pricing Latency per Contract (µs, log scale)")
     ax2.set_ylabel("Mean Absolute Error vs. Richardson LR-2001/4001 (bps, log scale)")
     ax2.set_title("B. Speed–Accuracy Pareto Frontier (540 Contracts)")
-    ax2.set_xlim(min(p["median_us"] for p in pts_sorted) * 0.55, max(p["median_us"] for p in pts_sorted) * 2.6)
+    ax2.set_xlim(min(p["median_us"] for p in pts_sorted) * 0.55, max(p["median_us"] for p in pts_sorted) * 6.5)
     ax2.set_ylim(min(p["mae_bps"] for p in pts_sorted) * 0.45, max(p["mae_bps"] for p in pts_sorted) * 2.2)
     ax2.legend(loc="upper right", fontsize=8.5)
 

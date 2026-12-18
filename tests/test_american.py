@@ -90,3 +90,37 @@ def test_bs2002_no_overflow_high_beta() -> None:
     ref = richardson_lr_american_price(S, K, T, r, q, sigma, is_call=False, n_coarse=501, n_fine=1001)
     assert math.isfinite(val)
     assert abs(val - ref) / K < 10e-4
+
+
+@pytest.mark.parametrize("a,b,rho", [(0.0, -0.5, -0.926), (0.5, 0.0, 0.926), (-2.0, 2.0, -0.99999)])
+def test_bvn_cdf_high_correlation_precision(a: float, b: float, rho: float) -> None:
+    """bvn_cdf must hold < 1e-13 precision across the |rho| = 0.925 transition and extreme |rho|."""
+    got = bvn_cdf(a, b, rho)
+    ref = float(multivariate_normal.cdf([a, b], mean=[0.0, 0.0], cov=[[1.0, rho], [rho, 1.0]]))
+    assert abs(got - ref) < 1e-13
+
+
+def test_american_call_negative_rate_respects_no_arbitrage() -> None:
+    """When r < 0 and q = 0, American call early exercise IS optimal and price must exceed max(EU, S-K)."""
+    S, K, T, r, q, sigma = 130.0, 100.0, 2.0, -0.05, 0.0, 0.25
+    eu = stabilized_bsm_price(S, K, T, r, q, sigma, is_call=True)
+    intrinsic = S - K
+    assert eu < intrinsic  # negative r makes European price strictly below intrinsic
+
+    bs02 = bs2002_american_price(S, K, T, r, q, sigma, is_call=True)
+    baw = baw_american_price(S, K, T, r, q, sigma, is_call=True)
+    crr = crr_american_price(S, K, T, r, q, sigma, is_call=True, steps=500)
+    assert bs02 >= intrinsic
+    assert bs02 > intrinsic + 0.5  # must capture substantial early-exercise value, not collapse to EU
+    assert bs02 <= crr + 1e-2
+    assert baw >= max(eu, intrinsic)
+
+
+def test_baw_and_bs2002_negative_r_and_q_never_below_european() -> None:
+    """Even when r < 0 and q < 0, American pricers must stay finite and >= max(EU, intrinsic)."""
+    S, K, T, r, q, sigma = 130.0, 100.0, 2.0, -0.10, -0.10, 0.25
+    eu = stabilized_bsm_price(S, K, T, r, q, sigma, is_call=True)
+    baw = baw_american_price(S, K, T, r, q, sigma, is_call=True)
+    bs02 = bs2002_american_price(S, K, T, r, q, sigma, is_call=True)
+    assert math.isfinite(baw) and baw >= max(eu, S - K) - 1e-12
+    assert math.isfinite(bs02) and bs02 >= max(eu, S - K) - 1e-12

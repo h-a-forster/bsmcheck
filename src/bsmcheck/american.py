@@ -33,13 +33,50 @@ def _npdf(x: float) -> float:
     return math.exp(-0.5 * x * x) / _SQRT_2PI
 
 
+def _bvn_tail_integral_pos(a: float, b: float, r: float) -> float:
+    """Genz (2004) asymptotic + Gauss-Legendre tail integral Phi(min(a,b)) - M(a,b;r) for r in (0.925, 1)."""
+    h, k = -a, -b
+    hk = h * k
+    ass = (1.0 - r) * (1.0 + r)
+    a_val = math.sqrt(ass)
+    bs = (h - k) ** 2
+    c = (4.0 - hk) / 8.0
+    d = (12.0 - hk) / 16.0
+    bvn = 0.0
+    asr = -(bs / ass + hk) / 2.0
+    if asr > -700.0:
+        b_val = math.sqrt(bs)
+        exp_asr = math.exp(asr)
+        bvn = a_val * exp_asr * (
+            1.0 - c * (bs - ass) * (1.0 - d * bs / 5.0) / 3.0 + c * d * ass * ass / 5.0
+        )
+        # exp(-hk/2) * Phi(-b_val / a_val) = 0.5 * exp(asr) * erfcx(b_val / (a_val * sqrt(2)))
+        bvn -= 0.5 * exp_asr * float(erfcx(b_val / (a_val * _SQRT_2))) * _SQRT_2PI * b_val * (
+            1.0 - c * bs * (1.0 - d * bs / 5.0) / 3.0
+        )
+
+    xs = (a_val * _GL_U) ** 2
+    rs = np.sqrt(1.0 - xs)
+    asr_vec = -(bs / xs + hk) / 2.0
+    ep_exp = -(bs / xs + 2.0 * hk / (1.0 + rs)) / 2.0
+    mask = (asr_vec > -700.0) | (ep_exp > -700.0)
+    if np.any(mask):
+        xs_m = xs[mask]
+        rs_m = rs[mask]
+        asr_m = asr_vec[mask]
+        ep_m = ep_exp[mask]
+        sp = 1.0 + c * xs_m * (1.0 + d * xs_m)
+        term = np.exp(ep_m) / rs_m - np.exp(asr_m) * sp
+        bvn += float(a_val * np.dot(_GL_WU[mask], term))
+    return max(bvn / (2.0 * math.pi), 0.0)
+
+
 def bvn_cdf(a: float, b: float, rho: float) -> float:
     """Fast, accurate (~1e-15) standard bivariate normal CDF P(X <= a, Y <= b; corr=rho).
 
-    Uses Plackett's exact differential identity:
-        d/dr M(a, b; r) = phi_2(a, b; r)
-    integrated from 0 to rho via 24-point Gauss-Legendre quadrature (splitting near |rho| -> 1
-    via Drezner-Wesolowsky transform).
+    Uses Plackett's differential identity integrated over theta = arcsin(r) via 24-point
+    Gauss-Legendre quadrature for |rho| <= 0.925, and Genz (2004) Section 2.4 asymptotic
+    integration-by-parts decomposition with erfcx stabilization for |rho| > 0.925.
     """
     if math.isinf(a) or math.isinf(b):
         if a == -math.inf or b == -math.inf:
@@ -55,35 +92,26 @@ def bvn_cdf(a: float, b: float, rho: float) -> float:
     if rho <= -1.0 + 1e-15:
         return max(_ncdf(a) + _ncdf(b) - 1.0, 0.0)
 
-    # For |rho| <= 0.925, direct Gauss-Legendre on Plackett's integral from 0 to rho is 15-digit exact.
     if abs(rho) <= 0.925:
-        r = rho * _GL_U
-        one_m_r2 = 1.0 - r * r
-        expo = -(a * a - 2.0 * r * a * b + b * b) / (2.0 * one_m_r2)
-        integrand = np.exp(expo) / np.sqrt(one_m_r2)
-        return float(_ncdf(a) * _ncdf(b) + (rho / (2.0 * math.pi)) * np.dot(_GL_WU, integrand))
+        asr = math.asin(rho)
+        sn = np.sin(asr * _GL_U)
+        one_m_s2 = 1.0 - sn * sn
+        expo = -(a * a + b * b - 2.0 * a * b * sn) / (2.0 * one_m_s2)
+        val = _ncdf(a) * _ncdf(b) + float((asr / (2.0 * math.pi)) * np.dot(_GL_WU, np.exp(expo)))
+        return min(max(val, 0.0), 1.0)
 
-    # Near |rho| -> 1, integrate from sin(theta) using asin substitution to remove the 1/sqrt(1-r^2) singularity
-    # M(a, b; rho) = M(a, b; sign) - int_{arcsin(|rho|)}^{pi/2} ... (Genz 2004 transformation)
-    sgn = 1.0 if rho > 0.0 else -1.0
-    b_eff = sgn * b
-    # Compute M(a, b_eff; |rho|) using theta = arcsin(r) in [0, arcsin(|rho|)]
-    # Better yet: integrate from theta0 = arcsin(|rho|) to pi/2 from the exact boundary r = 1!
-    theta0 = math.asin(abs(rho))
-    theta_span = 0.5 * math.pi - theta0
-    theta = theta0 + theta_span * _GL_U
-    sin_t = np.sin(theta)
-    cos_t = np.cos(theta)
-    # Using d/dtheta M(a, b_eff; sin(theta)) = (1/(2*pi)) * exp(-(a^2 + b_eff^2 - 2*a*b_eff*sin(theta)) / (2*cos^2(theta)))
-    # Rewrite exponent stably as -((a - b_eff)^2 / (2*cos^2) + a*b_eff*(1 - sin)/(cos^2))
-    denom = 2.0 * cos_t * cos_t
-    num = (a - b_eff) ** 2 + 2.0 * a * b_eff * (1.0 - sin_t)
-    expo = -num / denom
-    delta = float((theta_span / (2.0 * math.pi)) * np.dot(_GL_WU, np.exp(expo)))
-    val_pos = _ncdf(min(a, b_eff)) - delta
-    if sgn > 0.0:
-        return val_pos
-    return _ncdf(a) - val_pos
+    if rho > 0.0:
+        return min(max(_ncdf(min(a, b)) - _bvn_tail_integral_pos(a, b, rho), 0.0), 1.0)
+
+    # rho < -0.925: M(a, b; rho) = Phi(a) - M(a, -b; |rho|) = Phi(a) - Phi(min(a, -b)) + tail
+    tail = _bvn_tail_integral_pos(a, -b, -rho)
+    if a <= -b:
+        return min(max(tail, 0.0), 1.0)
+    if a > 0.0 and -b > 0.0:
+        diff = 0.5 * float(erfc(-b / _SQRT_2) - erfc(a / _SQRT_2))
+    else:
+        diff = _ncdf(a) - _ncdf(-b)
+    return min(max(diff + tail, 0.0), 1.0)
 
 
 def _baw_call(S: float, K: float, T: float, r: float, q: float, sigma: float) -> float:
@@ -141,7 +169,7 @@ def _baw_call(S: float, K: float, T: float, r: float, q: float, sigma: float) ->
         s_star = s_next
 
     if S >= s_star:
-        return S - K
+        return max(eu, S - K)
     d1_star = (math.log(s_star / K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
     a2 = (s_star / q2) * (1.0 - dq * _ncdf(d1_star))
     val = eu + a2 * ((S / s_star) ** q2)
@@ -201,7 +229,7 @@ def _baw_put(S: float, K: float, T: float, r: float, q: float, sigma: float) -> 
         s_star = s_next
 
     if S <= s_star:
-        return K - S
+        return max(eu, K - S)
     d1_star = (math.log(s_star / K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
     a1 = -(s_star / q1) * (1.0 - dq * _ncdf(-d1_star))
     val = eu + a1 * ((S / s_star) ** q1)
@@ -350,11 +378,14 @@ def _bs2002_call(S: float, K: float, T: float, r: float, q: float, sigma: float)
     """Bjerksund & Stensland (2002) two-step flat-boundary American call approximation."""
     eu = stabilized_bsm_price(S, K, T, r, q, sigma, is_call=True)
     b = r - q
-    if b >= r:
+    if b >= r and r >= 0.0:
         return eu
 
     sig2 = sigma * sigma
-    beta = (0.5 - b / sig2) + math.sqrt((b / sig2 - 0.5) ** 2 + 2.0 * r / sig2)
+    disc = (b / sig2 - 0.5) ** 2 + 2.0 * r / sig2
+    if disc < 0.0:
+        return max(eu, S - K)
+    beta = (0.5 - b / sig2) + math.sqrt(disc)
     if beta <= 1.0:
         return max(eu, S - K)
 
@@ -373,7 +404,7 @@ def _bs2002_call(S: float, K: float, T: float, r: float, q: float, sigma: float)
     I2 = _boundary(T)
 
     if S >= I2:
-        return S - K
+        return max(eu, S - K)
 
     log_a1 = math.log(I1 - K) - beta * math.log(I1)
     log_a2 = math.log(I2 - K) - beta * math.log(I2)
@@ -523,7 +554,7 @@ def leisen_reimer_american_price(
     dt = T / steps
     growth = math.exp((r - q) * dt)
     u = growth * (p_prime / p)
-    d = (growth - p * u) / (1.0 - p)
+    d = growth * ((1.0 - p_prime) / (1.0 - p))
     if u <= 0.0 or d <= 0.0 or not (0.0 < p < 1.0):
         # Fallback to CRR if extreme parameters push LR outside valid tree bounds
         return crr_american_price(S, K, T, r, q, sigma, is_call=is_call, steps=steps)

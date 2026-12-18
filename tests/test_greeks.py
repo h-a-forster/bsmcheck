@@ -42,3 +42,13 @@ def test_fd_breaks_while_complex_step_holds_at_tiny_h() -> None:
     assert relative_error_mp(cs_tiny["gamma"], exact["gamma"]) < 1e-12
     assert relative_error_mp(cs_tiny["vanna"], exact["vanna"]) < 1e-12
     assert relative_error_mp(cs_tiny["volga"], exact["volga"]) < 1e-11
+
+
+def test_complex_step_2nd_order_stable_near_atm_tiny_vol() -> None:
+    """Complex-step Gamma/Vanna/Volga must retain ~14+ digits even when S ~ K and sigma*sqrt(T) = 1e-6."""
+    S, K, T, r, q, sigma = 100.0, 100.0005, 1e-8, 0.05, 0.01, 0.01
+    exact = oracle_bsm_greeks(S, K, T, r, q, sigma, is_call=True, dps=130)
+    cs = complex_step_bsm_greeks(S, K, T, r, q, sigma, is_call=True, rel_h=1e-14)
+    assert relative_error_mp(cs["gamma"], exact["gamma"]) < 1e-13
+    assert relative_error_mp(cs["vanna"], exact["vanna"]) < 1e-13
+    assert relative_error_mp(cs["volga"], exact["volga"]) < 1e-13

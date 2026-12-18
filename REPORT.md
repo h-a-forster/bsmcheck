@@ -11,9 +11,9 @@ Standard IEEE-754 `float64` implementations of textbook option-pricing formulas 
 Across four reproducible empirical audits totaling **15,540+ contract evaluations**:
 
 1. **Pricing LRE Census (3,000 BSM + 200 Black-76 contracts):** Textbook `scipy.stats.norm.cdf` pricing loses up to **9.10 decimal digits** (`min LRE = 6.90`, median `11.22` LRE, median `34,204.5` ULPs) in the low-$\sigma\sqrt{T}$ regime ($10^{-6}$ to $10^{-3}$) and `502.5` median ULPs in ultra-short expiries ($1\text{ min}$ to $1\text{ hr}$). An OTM-anchored, `erfc`/`erfcx` and cancellation-free Gauss-Legendre stabilized pricer raises minimum LRE across all 3,000 contracts from `6.90` to **`12.22`**, overall median LRE from `14.37` to **`15.64`**, and slashes median ULP error in low-$\sigma\sqrt{T}$ from `34,204.5` to **`3.0` ULPs** (an **11,400x** reduction).
-2. **Implied Volatility Inversion Shootout (12,000 stress points):** Textbook unbracketed Newton-Raphson fails on **`45.16%`** of contracts (`5,419 / 12,000`, 95% Clopper-Pearson CI `[44.27%, 46.05%]`), including **`72.17%`** in deep OTM wings and **`68.33%`** in ultra-short expiries. Our two-branch normalized Black solver (`log_halley_branch`) achieves **`0.00%` failures** (`0 / 12,000`, 95% CI `[0.00%, 0.03%]`), **`15.91` median LRE** (`15.38` p05), **`4` median iterations**, and the fastest latency of all four methods at **`54.6 µs` median** (`109.9 µs` p99) — **4.2x faster** than `scipy.optimize.brentq` (`229.6 µs`) and **13.6x faster** than naive Newton (`745.2 µs`).
+2. **Implied Volatility Inversion Shootout (12,000 stress points):** Textbook unbracketed Newton-Raphson fails on **`45.16%`** of contracts (`5,419 / 12,000`, 95% Clopper-Pearson CI `[44.27%, 46.05%]`), including **`72.17%`** in deep OTM wings and **`68.33%`** in ultra-short expiries. Our two-branch normalized Black solver (`log_halley_branch`) achieves **`0.00%` failures** (`0 / 12,000`, 95% CI `[0.00%, 0.03%]`), **`15.91` median LRE** (`15.38` p05), **`4` median iterations**, and the fastest latency of all four methods at **`56.1 µs` median** (`117.1 µs` p99) — **4.2x faster** than `scipy.optimize.brentq` (`235.9 µs`) and **13.6x faster** than naive Newton (`760.4 µs`).
 3. **Greeks Differentiation Audit (45 bump sizes $h \in [10^{-12}, 10^{-1}]$):** In an ATM pin scenario ($T = 10\text{ min}$), central finite differences cannot beat **`1.1e-5`** relative error on Vanna or Volga at *any* bump size, degrade to **`1.96%` / `5.69%`** error at standard $h = 10^{-4}$, and explode to **`9.97e5`** / **`3.49e12`** at $h = 10^{-11}$. Naive price-only second-order complex step (`2*(V(x) - Re(V(x+ih)))/h^2`) likewise hits **`100%` error (`1.0`)** at $h = 10^{-11}$. Differentiating analytic first derivatives via complex step eliminates cancellation completely, holding **`5.9e-18`** (Gamma), **`4.5e-17`** (Vanna), and **`3.1e-16`** (Volga) at $h = 10^{-11}$.
-4. **American Option Accuracy Audit (540 contracts vs. Richardson LR `2001/4001`):** Reference uncertainty is certified at `0.024 bps` median (`0.31 bps` max). Barone-Adesi-Whaley (1987) is fastest (`73.7 µs`) but exhibits two-sided errors averaging **`11.34 bps` MAE** (max **`112.53 bps`**, **`51.1%`** exceeding 5 bps). Bjerksund-Stensland (2002) (`373.4 µs`) halves MAE to **`5.27 bps`** (max **`79.71 bps`**) with an exact negative lower-bound bias (**`-5.27 bps` mean bias**). Binomial trees cut MAE below `2 bps` (`CRR-100`: `1.27 bps` at `884 µs`; `LR-101`: `1.85 bps` at `917 µs`) and below `0.4 bps` at 500 steps (`CRR-500`: `0.23 bps` at `5,236 µs`; `LR-501`: `0.36 bps` at `5,278 µs`), revealing a nuanced regime split where Leisen-Reimer outperforms CRR by ~2x on standard $T \le 2\text{ yr}$ contracts while CRR avoids LR's strike-centering negative bias on long-dated high-carry contracts.
+4. **American Option Accuracy Audit (540 contracts vs. Richardson LR `2001/4001`):** Reference uncertainty is certified at `0.024 bps` median (`0.31 bps` max). Barone-Adesi-Whaley (1987) is fastest (`72.0 µs`) but exhibits two-sided errors averaging **`11.34 bps` MAE** (max **`112.53 bps`**, **`51.1%`** exceeding 5 bps). Bjerksund-Stensland (2002) (`309.8 µs`) halves MAE to **`5.27 bps`** (max **`79.71 bps`**) with an exact negative lower-bound bias (**`-5.27 bps` mean bias**). Binomial trees cut MAE below `2 bps` (`CRR-100`: `1.27 bps` at `890 µs`; `LR-101`: `1.85 bps` at `886 µs`) and below `0.4 bps` at 500 steps (`CRR-500`: `0.23 bps` at `5,226 µs`; `LR-501`: `0.36 bps` at `5,187 µs`), revealing a nuanced regime split where Leisen-Reimer outperforms CRR by ~2x on standard $T \le 2\text{ yr}$ contracts while CRR avoids LR's strike-centering negative bias on long-dated high-carry contracts.
 
 ---
 
@@ -64,22 +64,22 @@ We generate **12,000 OTM/ATM Black-76 stress contracts** (`3,000` each across `n
 
 | Solver | Failure Rate (`95% CI`) | Failures (`k / N`) | Median LRE | p05 LRE | Max Rel Price Residual | Median Iter | Median Latency (µs) | p99 Latency (µs) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Naive Newton** | **45.16%** `[44.27%, 46.05%]` | 5,419 / 12,000 | 14.60 | 12.54 | `3.03e-10` | 6 | 745.2 | 9,219.7 |
-| **SciPy `brentq`** | **0.00%** `[0.00%, 0.03%]` | 0 / 12,000 | 15.68 | 13.09 | `3.65e-10` | 18 | 229.6 | 366.8 |
-| **Halley (Raw Price)** | **0.00%** `[0.00%, 0.03%]` | 0 / 12,000 | 15.94 | 14.78 | `1.01e-13` | 5 | 69.1 | 138.9 |
-| **Log-Halley Branch** | **0.00%** `[0.00%, 0.03%]` | 0 / 12,000 | **15.91** | **15.38** | `1.35e-12` | **4** | **54.6** | **109.9** |
+| **Naive Newton** | **45.16%** `[44.27%, 46.05%]` | 5,419 / 12,000 | 14.60 | 12.54 | `3.03e-10` | 6 | 760.4 | 9,537.7 |
+| **SciPy `brentq`** | **0.00%** `[0.00%, 0.03%]` | 0 / 12,000 | 15.68 | 13.09 | `3.65e-10` | 18 | 235.9 | 655.4 |
+| **Halley (Raw Price)** | **0.00%** `[0.00%, 0.03%]` | 0 / 12,000 | 15.94 | 14.78 | `1.01e-13` | 5 | 77.1 | 380.2 |
+| **Log-Halley Branch** | **0.00%** `[0.00%, 0.03%]` | 0 / 12,000 | **15.91** | **15.38** | `1.35e-12` | **4** | **56.1** | **117.1** |
 
 ### Per-Stratum Failure Rate & Speed Breakdown
 
 | Stratum (`n = 3,000` each) | Naive Newton Fail % | `brentq` Fail % / Med µs | Halley Raw Fail % / Med µs | Log-Halley Fail % / Med µs | Log-Halley Med Iter |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **Normal** | 0.93% (`28/3,000`) | 0.00% / 108.2 µs | 0.00% / 66.8 µs | **0.00% / 55.0 µs** | 4 |
-| **Deep OTM Wings** | 72.17% (`2,165/3,000`) | 0.00% / 262.3 µs | 0.00% / 67.6 µs | **0.00% / 43.7 µs** | 3 |
-| **Ultra-Short Expiry** | 68.33% (`2,050/3,000`) | 0.00% / 237.7 µs | 0.00% / 101.4 µs | **0.00% / 63.7 µs** | 4 |
-| **Extreme Vol** | 39.20% (`1,176/3,000`) | 0.00% / 229.6 µs | 0.00% / 67.1 µs | **0.00% / 53.4 µs** | 4 |
+| **Normal** | 0.93% (`28/3,000`) | 0.00% / 111.1 µs | 0.00% / 69.8 µs | **0.00% / 56.6 µs** | 4 |
+| **Deep OTM Wings** | 72.17% (`2,165/3,000`) | 0.00% / 264.8 µs | 0.00% / 70.5 µs | **0.00% / 44.9 µs** | 3 |
+| **Ultra-Short Expiry** | 68.33% (`2,050/3,000`) | 0.00% / 247.6 µs | 0.00% / 105.6 µs | **0.00% / 65.1 µs** | 4 |
+| **Extreme Vol** | 39.20% (`1,176/3,000`) | 0.00% / 236.1 µs | 0.00% / 71.1 µs | **0.00% / 55.0 µs** | 4 |
 
 - **Naive Newton failure modes (`5,419` total):** `4,444` domain divergences ($\sigma > 10^4$), `658` zero-vega underflows, and `317` non-positive steps. Even on normal contracts, naive Newton fails `0.93%` of the time due to overshoot past the inflection point $s_c = \sqrt{2|x|}$.
-- **Why `log_halley_branch` wins:** Transforming the lower branch ($\beta < \beta_c$) to $g(s) = \ln\beta(s)$ cancels the $\exp(-(h^2+t^2)/2)$ underflow factor analytically in $g'(s) = \beta'(s)/\beta(s)$, making the problem concave and converging in just **3 median iterations** in deep OTM wings (`43.7 µs` median) with the highest tail precision (**`15.38` p05 LRE**).
+- **Why `log_halley_branch` wins:** Transforming the lower branch ($\beta < \beta_c$) to $g(s) = \ln\beta(s)$ cancels the $\exp(-(h^2+t^2)/2)$ underflow factor analytically in $g'(s) = \beta'(s)/\beta(s)$, making the problem concave and converging in just **3 median iterations** in deep OTM wings (`44.9 µs` median) with the highest tail precision (**`15.38` p05 LRE**).
 - **Direct 110-digit oracle IV cross-check (`n = 200` stratified points):** `log_halley_branch` agreed with `oracle_implied_vol` to **`15.84` median LRE** (`14.80` minimum LRE).
 - **Deep ITM caveat:** Attempting to invert a float64 *deep ITM* price (where time value $< \epsilon_{\text{mach}} \cdot \text{intrinsic}$) is mathematically ill-posed in `float64`; production pipelines should always invert the liquid OTM leg and map ITM quotes via put-call parity.
 
@@ -127,12 +127,12 @@ We evaluate **540 American option contracts** (`90` per sub-regime: standard/dee
 
 | Method | Mean Bias (bps) | MAE (bps) | RMSE (bps) | p95 `\|Err\|` (bps) | Max `\|Err\|` (bps) | `>5 bps` (`95% CI`) | `>10 bps` (`95% CI`) | Median Latency (µs) |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- | ---: |
-| **BAW (1987)** | +7.16 | 11.34 | 20.81 | 49.32 | 112.53 | 51.1% `[46.8%, 55.4%]` | 30.7% `[26.9%, 34.8%]` | **73.7** |
-| **Bjerksund-Stensland (2002)** | -5.27 | 5.27 | 9.35 | 14.82 | 79.71 | 34.8% `[30.8%, 39.0%]` | 12.2% `[9.6%, 15.3%]` | 373.4 |
-| **CRR (`N = 100`)** | -0.26 | 1.27 | 1.99 | 4.19 | 14.17 | 2.2% `[1.2%, 3.8%]` | 0.2% `[0.0%, 1.0%]` | 884.3 |
-| **Leisen-Reimer (`N = 101`)** | -1.82 | 1.85 | 2.85 | 6.36 | 13.88 | 9.1% `[6.8%, 11.8%]` | 0.6% `[0.1%, 1.6%]` | 917.5 |
-| **CRR (`N = 500`)** | -0.05 | **0.23** | **0.35** | **0.74** | **1.45** | **0.0%** `[0.0%, 0.7%]` | **0.0%** `[0.0%, 0.7%]` | 5,235.6 |
-| **Leisen-Reimer (`N = 501`)** | -0.35 | 0.36 | 0.55 | 1.21 | 2.40 | **0.0%** `[0.0%, 0.7%]` | **0.0%** `[0.0%, 0.7%]` | 5,278.3 |
+| **BAW (1987)** | +7.16 | 11.34 | 20.81 | 49.32 | 112.53 | 51.1% `[46.8%, 55.4%]` | 30.7% `[26.9%, 34.8%]` | **72.0** |
+| **Bjerksund-Stensland (2002)** | -5.27 | 5.27 | 9.35 | 14.82 | 79.71 | 34.8% `[30.8%, 39.0%]` | 12.2% `[9.6%, 15.3%]` | 309.8 |
+| **CRR (`N = 100`)** | -0.26 | 1.27 | 1.99 | 4.19 | 14.17 | 2.2% `[1.2%, 3.8%]` | 0.2% `[0.0%, 1.0%]` | 889.6 |
+| **Leisen-Reimer (`N = 101`)** | -1.82 | 1.85 | 2.85 | 6.36 | 13.88 | 9.1% `[6.8%, 11.8%]` | 0.6% `[0.1%, 1.6%]` | 885.7 |
+| **CRR (`N = 500`)** | -0.05 | **0.23** | **0.35** | **0.74** | **1.45** | **0.0%** `[0.0%, 0.7%]` | **0.0%** `[0.0%, 0.7%]` | 5,226.4 |
+| **Leisen-Reimer (`N = 501`)** | -0.35 | 0.36 | 0.55 | 1.21 | 2.40 | **0.0%** `[0.0%, 0.7%]` | **0.0%** `[0.0%, 0.7%]` | 5,187.4 |
 
 ### Per-Subregime MAE Breakdown (bps of Strike $K$)
 
@@ -147,7 +147,7 @@ We evaluate **540 American option contracts** (`90` per sub-regime: standard/dee
 
 ### Key Findings
 - **BAW (1987) vs. BS (2002) bias structure:** BAW's quadratic PDE approximation produces large two-sided errors on long-dated high-carry contracts (`+28.19 bps` mean bias on long-dated puts, max `112.53 bps`; `-3.62 bps` near call boundaries). Bjerksund-Stensland (2002) achieves `mean_bias_bps = -5.27 == -MAE` (`5.27 bps`), empirically confirming its theoretical property as a **strict lower bound** corresponding to a feasible two-step flat exercise strategy.
-- **Leisen-Reimer vs. CRR regime split:** On standard maturities ($T \le 2\text{ yr}$), Leisen-Reimer's strike-aligned Peizer-Pratt lattice delivers **~2x lower MAE** than CRR at the same step count (`0.57` vs. `1.14 bps` on puts; `0.77` vs. `1.27 bps` on dividend calls; `0.11` vs. `0.21 bps` at 500 steps). However, on long-dated high-carry contracts ($T \in [2, 6]\text{ yr}$) and boundary-adjacent contracts, centering the lattice on $K$ under-resolves the drifted early-exercise boundary $S^*(t)$, creating a smooth negative bias (`-3.37` / `-4.18 bps` at `N = 101`) that puts `CRR-100` (`1.27 bps`, `884 µs`) and `CRR-500` (`0.23 bps`, `5,236 µs`) on the aggregate Pareto frontier. Nevertheless, Leisen-Reimer's smooth monotonic convergence makes it strictly superior as a Richardson-extrapolation engine (eliminating CRR's sawtooth error).
+- **Leisen-Reimer vs. CRR regime split:** On standard maturities ($T \le 2\text{ yr}$), Leisen-Reimer's strike-aligned Peizer-Pratt lattice delivers **~2x lower MAE** than CRR at the same step count (`0.57` vs. `1.14 bps` on puts; `0.77` vs. `1.27 bps` on dividend calls; `0.11` vs. `0.21 bps` at 500 steps). However, on long-dated high-carry contracts ($T \in [2, 6]\text{ yr}$) and boundary-adjacent contracts, tilting the tree toward $K$ introduces an $O(1/N)$ per-step variance deficit ($\operatorname{Var}_{\text{LR}} / (\sigma^2 \Delta t) = 1 - O(1/N)$) that Peizer-Pratt cancels at maturity $t = T$ (preserving $O(1/N^2)$ European convergence) but not at intermediate early-exercise dates $t < T$, compounding the Bermudan discrete-monitoring negative bias (`-3.37` / `-4.18 bps` at `N = 101`) and putting `CRR-100` (`1.27 bps`, `890 µs`) and `CRR-500` (`0.23 bps`, `5,226 µs`) on the aggregate Pareto frontier. Nevertheless, Leisen-Reimer's smooth monotonic $O(1/N)$ American convergence makes it strictly superior as a Richardson-extrapolation engine (eliminating CRR's sawtooth error).
 
 ![Audit 4: American Option Approximation Accuracy vs. Richardson Leisen-Reimer Benchmark](results/figures/fig4_american_pareto.png)
 

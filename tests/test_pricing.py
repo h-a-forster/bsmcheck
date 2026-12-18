@@ -75,3 +75,17 @@ def test_stats_helpers() -> None:
     assert ulp_distance(1.0, 1.0) == 0
     assert ulp_distance(1.0, math.nextafter(1.0, 2.0)) == 1
     assert ulp_distance(math.nan, 1.0) is None
+
+
+def test_stabilized_pricers_avoid_sqrt_fk_overflow() -> None:
+    """Large S and K (> 1.34e154) must not overflow intermediate F * K inside sqrt."""
+    S, K, T, r, q, sigma = 1e155, 1e155, 1.0, 0.05, 0.01, 0.20
+    exact_bsm = oracle_bsm_price(S, K, T, r, q, sigma, is_call=True)
+    stab_bsm = stabilized_bsm_price(S, K, T, r, q, sigma, is_call=True)
+    assert math.isfinite(stab_bsm)
+    assert compute_lre(stab_bsm, exact_bsm) > 14.0
+
+    exact_b76 = oracle_black76_price(S, K, T, r, sigma, is_call=True)
+    stab_b76 = stabilized_black76_price(S, K, T, r, sigma, is_call=True)
+    assert math.isfinite(stab_b76)
+    assert compute_lre(stab_b76, exact_b76) > 14.0

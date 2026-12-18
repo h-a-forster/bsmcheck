@@ -158,3 +158,12 @@ def test_oracle_iv_rejects_arbitrage_violation() -> None:
         oracle_implied_vol(0.0, 100.0, 100.0, 1.0, 0.05, 0.0, True)
     with pytest.raises(ValueError):
         oracle_implied_vol(105.0, 100.0, 100.0, 1.0, 0.05, 0.0, True)
+
+
+def test_oracle_iv_handles_tiny_atm_prices() -> None:
+    """Oracle IV must bracket and solve ultra-tiny valid ATM prices (down to subnormal float64)."""
+    for p_tiny in (1e-300, 5e-324):
+        iv = oracle_implied_vol(p_tiny, 100.0, 100.0, 1.0, 0.0, 0.0, is_call=True, dps=110)
+        p_re = oracle_bsm_price(100.0, 100.0, 1.0, 0.0, 0.0, iv, is_call=True, dps=110)
+        rel_err = abs(p_re - mp.mpf(p_tiny)) / mp.mpf(p_tiny)
+        assert rel_err < mp.mpf("1e-50")

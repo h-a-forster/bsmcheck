@@ -35,6 +35,16 @@ def _norm_cdf_complex(z: complex) -> complex:
     return 0.5 * complex(erfc(-z / _SQRT_2))
 
 
+def _stable_log_ratio_complex(a: complex, b: complex) -> complex:
+    """Compute ln(a / b) in complex arithmetic without cancellation when a ~ b."""
+    z = (a - b) / b
+    if abs(z) < 0.25:
+        x = z.real
+        y = z.imag
+        return complex(0.5 * math.log1p(2.0 * x + x * x + y * y), math.atan2(y, 1.0 + x))
+    return cmath.log(a / b)
+
+
 def complex_bsm_price(
     S: complex,
     K: complex,
@@ -47,7 +57,7 @@ def complex_bsm_price(
     """Analytic complex-valued BSM price for complex-step differentiation."""
     sqrt_t = cmath.sqrt(T)
     vol_sqrt_t = sigma * sqrt_t
-    d1 = (cmath.log(S / K) + (r - q + 0.5 * sigma * sigma) * T) / vol_sqrt_t
+    d1 = (_stable_log_ratio_complex(S, K) + (r - q + 0.5 * sigma * sigma) * T) / vol_sqrt_t
     d2 = d1 - vol_sqrt_t
     dq = cmath.exp(-q * T)
     dr = cmath.exp(-r * T)
@@ -68,7 +78,7 @@ def complex_bsm_delta(
     """Analytic complex-valued BSM Delta for cancellation-free 2nd-order complex-step Greeks."""
     sqrt_t = cmath.sqrt(T)
     vol_sqrt_t = sigma * sqrt_t
-    d1 = (cmath.log(S / K) + (r - q + 0.5 * sigma * sigma) * T) / vol_sqrt_t
+    d1 = (_stable_log_ratio_complex(S, K) + (r - q + 0.5 * sigma * sigma) * T) / vol_sqrt_t
     dq = cmath.exp(-q * T)
     if is_call:
         return dq * _norm_cdf_complex(d1)
@@ -86,7 +96,7 @@ def complex_bsm_vega(
     """Analytic complex-valued BSM Vega for cancellation-free Volga via complex step."""
     sqrt_t = cmath.sqrt(T)
     vol_sqrt_t = sigma * sqrt_t
-    d1 = (cmath.log(S / K) + (r - q + 0.5 * sigma * sigma) * T) / vol_sqrt_t
+    d1 = (_stable_log_ratio_complex(S, K) + (r - q + 0.5 * sigma * sigma) * T) / vol_sqrt_t
     dq = cmath.exp(-q * T)
     phi_d1 = cmath.exp(-0.5 * d1 * d1) / _SQRT_2PI
     return S * dq * phi_d1 * sqrt_t

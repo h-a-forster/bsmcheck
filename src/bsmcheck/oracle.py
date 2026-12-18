@@ -333,14 +333,20 @@ def oracle_implied_vol(
         log_beta_target = mp.log(beta_target)
 
         # Bracket s = sigma * sqrt(T)
-        s_init = mp.sqrt(2 * abs_x) if abs_x > 0 else mp.mpf("0.5")
-        if s_init < mp.mpf("1e-6"):
-            s_init = mp.mpf("1e-6")
+        if abs_x == 0:
+            if beta_target < mp.mpf("1e-6"):
+                s_init = beta_target * mp.sqrt(2 * mp.pi)
+            else:
+                s_init = mp.mpf("0.5")
+        else:
+            s_init = mp.sqrt(2 * abs_x)
+            if s_init < mp.mpf("1e-6"):
+                s_init = mp.mpf("1e-6")
 
         s_lo = s_init
         while _normalized_black_otm(abs_x, s_lo) >= beta_target:
             s_lo /= 2
-            if s_lo < mp.mpf("1e-200"):
+            if s_lo < mp.mpf("1e-500"):
                 raise ValueError("Could not bracket lower bound for implied volatility.")
 
         s_hi = s_init
@@ -365,7 +371,7 @@ def oracle_implied_vol(
                 s_hi = s
 
             rel_price_err = abs(beta_s - beta_target) / beta_target
-            rel_bracket = (s_hi - s_lo) / max(s, mp.mpf("1e-300"))
+            rel_bracket = (s_hi - s_lo) / max(s, mp.mpf("1e-500"))
             if rel_price_err <= target_tol or rel_bracket <= target_tol:
                 break
 
