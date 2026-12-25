@@ -167,3 +167,53 @@ def test_oracle_iv_handles_tiny_atm_prices() -> None:
         p_re = oracle_bsm_price(100.0, 100.0, 1.0, 0.0, 0.0, iv, is_call=True, dps=110)
         rel_err = abs(p_re - mp.mpf(p_tiny)) / mp.mpf(p_tiny)
         assert rel_err < mp.mpf("1e-50")
+
+
+def test_oracle_rejects_nonfinite_bool_and_nonbool_is_call() -> None:
+    """Oracle entrypoints must reject NaN, Inf, bool numeric args, and non-bool is_call."""
+    for bad in (float("nan"), float("inf"), float("-inf"), True, False):
+        with pytest.raises(ValueError):
+            oracle_black76_price(bad, 100.0, 1.0, 0.05, 0.2)
+        with pytest.raises(ValueError):
+            oracle_bsm_price(100.0, 100.0, bad, 0.05, 0.0, 0.2)
+        with pytest.raises(ValueError):
+            oracle_bsm_greeks(100.0, 100.0, 1.0, bad, 0.0, 0.2)
+        with pytest.raises(ValueError):
+            oracle_implied_vol(bad, 100.0, 100.0, 1.0, 0.05, 0.0)
+    with pytest.raises(ValueError):
+        oracle_implied_vol(10.0, 100.0, 100.0, float("inf"), 0.05, 0.0)
+    with pytest.raises(ValueError):
+        oracle_bsm_price(100.0, 100.0, 1.0, 0.05, 0.0, 0.2, is_call="false")  # type: ignore[arg-type]
+
+
+def test_oracle_holds_80plus_digits_in_extreme_small_s_and_tiny_carry() -> None:
+    """Dynamic precision boost preserves 80+ digits even when h=|x|/s >> 1 or (r-q)*T is tiny."""
+    # Extreme tiny s where fixed dps=110 previously went negative
+    ref_b76 = oracle_black76_price(100.0, 271.8281828459045, 1e-60, 0.0, 1e-30, True, dps=400)
+    got_b76 = oracle_black76_price(100.0, 271.8281828459045, 1e-60, 0.0, 1e-30, True, dps=110)
+    assert got_b76 > 0
+    assert abs(got_b76 - ref_b76) / abs(ref_b76) < mp.mpf("1e-80")
+
+    # Tiny carry with S == K (avoid exp/log roundtrip loss)
+    ref_bsm = oracle_bsm_price(100.0, 100.0, 1e-40, 0.05, 0.0, 1e-20, True, dps=400)
+    got_bsm = oracle_bsm_price(100.0, 100.0, 1e-40, 0.05, 0.0, 1e-20, True, dps=110)
+    assert abs(got_bsm - ref_bsm) / abs(ref_bsm) < mp.mpf("1e-80")
+
+    # Extreme BSM Greeks hold 80+ digits
+    ref_g = oracle_bsm_greeks(100.0, 101.0, 1e-20, 0.05, 0.02, 1e-10, True, dps=300)
+    got_g = oracle_bsm_greeks(100.0, 101.0, 1e-20, 0.05, 0.02, 1e-10, True, dps=110)
+    for key in ("price", "delta", "gamma", "vega", "theta", "rho", "vanna", "volga"):
+        assert abs(got_g[key] - ref_g[key]) / abs(ref_g[key]) < mp.mpf("1e-80"), f"Oracle {key} < 80 digits"
+
+    # Extreme oracle_implied_vol recovery
+    p_ext = oracle_black76_price(100.0, 271.8281828459045, 1e-30, 0.0, 1e-15, True, dps=400)
+    iv_ext = oracle_implied_vol(p_ext, 100.0, 271.8281828459045, 1e-30, 0.0, 0.0, True, "black76", dps=110)
+    assert abs(iv_ext - mp.mpf("1e-15")) / mp.mpf("1e-15") < mp.mpf("1e-80")
+
+    # Near upper bound: distinct prices near 1 - 1e-100 must yield distinct accurate IVs
+    with mp.workdps(200):
+        p1 = mp.mpf("100") * (1 - mp.mpf("1e-100"))
+        p2 = mp.mpf("100") * (1 - mp.mpf("1e-105"))
+    iv1 = oracle_implied_vol(p1, 100, 100, 1, 0, 0, True, "black76", dps=130)
+    iv2 = oracle_implied_vol(p2, 100, 100, 1, 0, 0, True, "black76", dps=130)
+    assert iv2 > iv1 + mp.mpf("0.5")

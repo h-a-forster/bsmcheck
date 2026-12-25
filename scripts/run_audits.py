@@ -199,7 +199,7 @@ def run_audit_1(n_per_regime: int = 500) -> tuple[dict[str, Any], dict[str, Any]
             if u_st is not None:
                 stab_ulps.append(float(u_st))
 
-            # Put-call parity check relative to OTM option value (detects lost time value on ITM leg)
+            # Forward-scaled put-call parity check: |(C - P) - (S*e^-qT - K*e^-rT)| <= 1e-12 * scale
             c_nv = naive_bsm_price(S, K, T, r, q, sigma, True)
             p_nv = naive_bsm_price(S, K, T, r, q, sigma, False)
             c_st = stabilized_bsm_price(S, K, T, r, q, sigma, True)
@@ -500,7 +500,7 @@ def run_audit_3() -> tuple[dict[str, Any], dict[str, Any]]:
             "is_call": True,
         },
         "deep_otm_wing": {
-            "label": "Deep OTM Wing (d1 = -4.0)",
+            "label": "Deep OTM Wing (d1 ≈ -3.9)",
             "S": 100.0,
             "K": 165.0,
             "T": 0.25,

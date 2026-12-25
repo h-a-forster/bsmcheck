@@ -15,7 +15,7 @@ import math
 import numpy as np
 from scipy.special import erfc, erfcx
 
-from bsmcheck.pricing import stabilized_bsm_price
+from bsmcheck.pricing import _safe_discounted, _stable_log_ratio, stabilized_bsm_price
 
 _SQRT_2 = math.sqrt(2.0)
 _SQRT_2PI = math.sqrt(2.0 * math.pi)
@@ -23,6 +23,48 @@ _SQRT_2PI = math.sqrt(2.0 * math.pi)
 _GL_T, _GL_W = np.polynomial.legendre.leggauss(24)
 _GL_U = 0.5 * (_GL_T + 1.0)
 _GL_WU = 0.5 * _GL_W
+
+
+def _validate_american_inputs(
+    S: float,
+    K: float,
+    T: float,
+    r: float,
+    q: float,
+    sigma: float,
+    is_call: bool,
+) -> tuple[float, float, float, float, float, float]:
+    if not isinstance(is_call, bool):
+        raise ValueError(f"is_call must be a bool, got {is_call!r}")
+    for name, val in (("S", S), ("K", K), ("T", T), ("r", r), ("q", q), ("sigma", sigma)):
+        if isinstance(val, bool) or not math.isfinite(val):
+            raise ValueError(f"{name} must be a finite real number, got {val!r}")
+    if S <= 0.0 or K <= 0.0:
+        raise ValueError("S and K must be positive.")
+    if T < 0.0 or sigma < 0.0:
+        raise ValueError("T and sigma must be non-negative.")
+    return float(S), float(K), float(T), float(r), float(q), float(sigma)
+
+
+def _validate_int_steps(steps: int, min_steps: int, name: str = "steps") -> int:
+    if isinstance(steps, bool) or not isinstance(steps, int):
+        raise ValueError(f"{name} must be an integer, got {steps!r}")
+    if steps < min_steps:
+        raise ValueError(f"{name} must be >= {min_steps}, got {steps}")
+    return steps
+
+
+def _american_zero_vol_price(S: float, K: float, T: float, r: float, q: float, is_call: bool) -> float:
+    """Exact American option price when T == 0 or sigma == 0 (deterministic forward path)."""
+    spot_intrinsic = max(S - K, 0.0) if is_call else max(K - S, 0.0)
+    if T == 0.0:
+        return spot_intrinsic
+    best = max(spot_intrinsic, stabilized_bsm_price(S, K, T, r, q, 0.0, is_call=is_call))
+    if r != q and ((r > 0.0 and q > 0.0) or (r < 0.0 and q < 0.0)):
+        t_star = (_stable_log_ratio(abs(r), abs(q)) + _stable_log_ratio(K, S)) / (r - q)
+        if 0.0 < t_star < T:
+            best = max(best, stabilized_bsm_price(S, K, t_star, r, q, 0.0, is_call=is_call))
+    return best
 
 
 def _ncdf(x: float) -> float:
@@ -72,17 +114,32 @@ def _bvn_tail_integral_pos(a: float, b: float, r: float) -> float:
 
 
 def bvn_cdf(a: float, b: float, rho: float) -> float:
-    """Fast, accurate (~1e-15) standard bivariate normal CDF P(X <= a, Y <= b; corr=rho).
+    """Fast, accurate (~1e-15 absolute) standard bivariate normal CDF P(X <= a, Y <= b; corr=rho).
 
     Uses Plackett's differential identity integrated over theta = arcsin(r) via 24-point
     Gauss-Legendre quadrature for |rho| <= 0.925, and Genz (2004) Section 2.4 asymptotic
     integration-by-parts decomposition with erfcx stabilization for |rho| > 0.925.
     """
+    if isinstance(a, bool) or isinstance(b, bool) or isinstance(rho, bool):
+        raise ValueError("bvn_cdf inputs must be real numbers, not bool.")
+    if math.isnan(a) or math.isnan(b) or math.isnan(rho):
+        raise ValueError("bvn_cdf inputs must not be NaN.")
+    if not (-1.0 <= rho <= 1.0):
+        raise ValueError(f"Correlation rho must be in [-1, 1], got {rho}")
+
     if math.isinf(a) or math.isinf(b):
         if a == -math.inf or b == -math.inf:
             return 0.0
         if a == math.inf:
             return _ncdf(b)
+        return _ncdf(a)
+
+    # Guard extreme finite tails before a*a + b*b overflows float64 (Phi(-40) = 0, Phi(40) = 1 in float64)
+    if a < -40.0 or b < -40.0:
+        return 0.0
+    if a > 40.0:
+        return _ncdf(b)
+    if b > 40.0:
         return _ncdf(a)
 
     if abs(rho) < 1e-15:
@@ -117,16 +174,22 @@ def bvn_cdf(a: float, b: float, rho: float) -> float:
 def _baw_call(S: float, K: float, T: float, r: float, q: float, sigma: float) -> float:
     """Barone-Adesi & Whaley (1987) American call approximation."""
     eu = stabilized_bsm_price(S, K, T, r, q, sigma, is_call=True)
-    b = r - q
-    if b >= r and r >= 0.0:
+    # When q <= 0 and q <= r, S*e^{-qt} - K*e^{-rt} >= S - K for all S >= K, so early exercise is never optimal
+    if q <= 0.0 and q <= r:
         return eu
 
+    b = r - q
     sig2 = sigma * sigma
     sqrt_t = math.sqrt(T)
     vol_sqrt_t = sigma * sqrt_t
     n_param = 2.0 * b / sig2
     m_param = 2.0 * r / sig2
-    m_over_k = 2.0 / (sig2 * T) if abs(r * T) < 1e-10 else m_param / (-math.expm1(-r * T))
+    if abs(r * T) < 1e-10:
+        m_over_k = 2.0 / (sig2 * T)
+    elif -r * T > 700.0:
+        m_over_k = 0.0
+    else:
+        m_over_k = m_param / (-math.expm1(-r * T))
 
     disc = (n_param - 1.0) ** 2 + 4.0 * m_over_k
     if disc < 0.0:
@@ -146,9 +209,11 @@ def _baw_call(S: float, K: float, T: float, r: float, q: float, sigma: float) ->
         s_star = K + (s_inf - K) * (1.0 - math.exp(min(h2, 50.0)))
     s_star = max(s_star, K * (1.0 + 1e-9))
 
-    dq = math.exp(-q * T)
+    dq, _ = _safe_discounted(1.0, q, T)
+    if not math.isfinite(dq):
+        return max(eu, S - K)
     for _ in range(100):
-        d1 = (math.log(s_star / K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
+        d1 = (_stable_log_ratio(s_star, K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
         c_star = stabilized_bsm_price(s_star, K, T, r, q, sigma, is_call=True)
         nd1 = _ncdf(d1)
         lhs = s_star - K
@@ -170,16 +235,22 @@ def _baw_call(S: float, K: float, T: float, r: float, q: float, sigma: float) ->
 
     if S >= s_star:
         return max(eu, S - K)
-    d1_star = (math.log(s_star / K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
+    d1_star = (_stable_log_ratio(s_star, K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
     a2 = (s_star / q2) * (1.0 - dq * _ncdf(d1_star))
+    if not math.isfinite(a2) or a2 < 0.0:
+        return max(eu, S - K)
     val = eu + a2 * ((S / s_star) ** q2)
-    return max(val, eu, S - K)
+    upper = max(S, S * dq)
+    if not math.isfinite(val):
+        return max(eu, S - K)
+    return min(max(val, eu, S - K), upper)
 
 
 def _baw_put(S: float, K: float, T: float, r: float, q: float, sigma: float) -> float:
     """Barone-Adesi & Whaley (1987) American put approximation (direct formulation)."""
     eu = stabilized_bsm_price(S, K, T, r, q, sigma, is_call=False)
-    if r <= 0.0 and q >= 0.0:
+    # When r <= 0 and r <= q, K*e^{-rt} - S*e^{-qt} >= K - S for all S <= K, so early exercise is never optimal
+    if r <= 0.0 and r <= q:
         return max(eu, K - S)
 
     b = r - q
@@ -188,7 +259,12 @@ def _baw_put(S: float, K: float, T: float, r: float, q: float, sigma: float) -> 
     vol_sqrt_t = sigma * sqrt_t
     n_param = 2.0 * b / sig2
     m_param = 2.0 * r / sig2
-    m_over_k = 2.0 / (sig2 * T) if abs(r * T) < 1e-10 else m_param / (-math.expm1(-r * T))
+    if abs(r * T) < 1e-10:
+        m_over_k = 2.0 / (sig2 * T)
+    elif -r * T > 700.0:
+        m_over_k = 0.0
+    else:
+        m_over_k = m_param / (-math.expm1(-r * T))
 
     disc = (n_param - 1.0) ** 2 + 4.0 * m_over_k
     if disc < 0.0:
@@ -204,9 +280,12 @@ def _baw_put(S: float, K: float, T: float, r: float, q: float, sigma: float) -> 
     s_star = s_inf + (K - s_inf) * math.exp(min(h1, 50.0))
     s_star = min(max(s_star, 1e-9 * K), K * (1.0 - 1e-9))
 
-    dq = math.exp(-q * T)
+    dq, _ = _safe_discounted(1.0, q, T)
+    dr, _ = _safe_discounted(1.0, r, T)
+    if not (math.isfinite(dq) and math.isfinite(dr)):
+        return max(eu, K - S)
     for _ in range(100):
-        d1 = (math.log(s_star / K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
+        d1 = (_stable_log_ratio(s_star, K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
         p_star = stabilized_bsm_price(s_star, K, T, r, q, sigma, is_call=False)
         n_neg_d1 = _ncdf(-d1)
         lhs = K - s_star
@@ -230,10 +309,15 @@ def _baw_put(S: float, K: float, T: float, r: float, q: float, sigma: float) -> 
 
     if S <= s_star:
         return max(eu, K - S)
-    d1_star = (math.log(s_star / K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
+    d1_star = (_stable_log_ratio(s_star, K) + (b + 0.5 * sig2) * T) / vol_sqrt_t
     a1 = -(s_star / q1) * (1.0 - dq * _ncdf(-d1_star))
+    if not math.isfinite(a1) or a1 < 0.0:
+        return max(eu, K - S)
     val = eu + a1 * ((S / s_star) ** q1)
-    return max(val, eu, K - S)
+    upper = max(K, K * dr)
+    if not math.isfinite(val):
+        return max(eu, K - S)
+    return min(max(val, eu, K - S), upper)
 
 
 def baw_american_price(
@@ -246,10 +330,9 @@ def baw_american_price(
     is_call: bool = True,
 ) -> float:
     """Barone-Adesi & Whaley (1987) American option approximation."""
-    if S <= 0.0 or K <= 0.0:
-        raise ValueError("S and K must be positive.")
-    if T <= 0.0 or sigma <= 0.0:
-        return max(S - K, 0.0) if is_call else max(K - S, 0.0)
+    S, K, T, r, q, sigma = _validate_american_inputs(S, K, T, r, q, sigma, is_call)
+    if T == 0.0 or sigma == 0.0 or sigma * math.sqrt(T) == 0.0:
+        return _american_zero_vol_price(S, K, T, r, q, is_call)
     if is_call:
         return _baw_call(S, K, T, r, q, sigma)
     return _baw_put(S, K, T, r, q, sigma)
@@ -299,8 +382,8 @@ def _bs2002_phi_scaled(
     vol_sqrt_t = sigma * math.sqrt(T)
     lam = -r + gamma * b + 0.5 * gamma * (gamma - 1.0) * sig2
     kappa = (2.0 * b) / sig2 + (2.0 * gamma - 1.0)
-    d = -(math.log(S / H) + (b + (gamma - 0.5) * sig2) * T) / vol_sqrt_t
-    log_i_over_s = math.log(I_bound / S)
+    d = -(_stable_log_ratio(S, H) + (b + (gamma - 0.5) * sig2) * T) / vol_sqrt_t
+    log_i_over_s = _stable_log_ratio(I_bound, S)
     base_log = log_prefactor + lam * T + gamma * math.log(S)
     term1 = _scaled_ncdf(base_log, d)
     term2 = _scaled_ncdf(base_log + kappa * log_i_over_s, d - 2.0 * log_i_over_s / vol_sqrt_t)
@@ -332,24 +415,29 @@ def _bs2002_psi_scaled(
     vol_T = sigma * math.sqrt(T)
     drift = b + (gamma - 0.5) * sig2
 
-    e1 = -(math.log(S / I1) + drift * t1) / vol_t1
-    e2 = -(math.log((I2 * I2) / (S * I1)) + drift * t1) / vol_t1
-    e3 = -(math.log(S / I1) - drift * t1) / vol_t1
-    e4 = -(math.log((I2 * I2) / (S * I1)) - drift * t1) / vol_t1
+    log_S = math.log(S)
+    log_H = math.log(H)
+    log_I1 = math.log(I1)
+    log_I2 = math.log(I2)
 
-    f1 = -(math.log(S / H) + drift * T) / vol_T
-    f2 = -(math.log((I2 * I2) / (S * H)) + drift * T) / vol_T
-    f3 = -(math.log((I1 * I1) / (S * H)) + drift * T) / vol_T
-    f4 = -(math.log((S * I1 * I1) / (H * I2 * I2)) + drift * T) / vol_T
+    e1 = -((log_S - log_I1) + drift * t1) / vol_t1
+    e2 = -((2.0 * log_I2 - log_S - log_I1) + drift * t1) / vol_t1
+    e3 = -((log_S - log_I1) - drift * t1) / vol_t1
+    e4 = -((2.0 * log_I2 - log_S - log_I1) - drift * t1) / vol_t1
+
+    f1 = -((log_S - log_H) + drift * T) / vol_T
+    f2 = -((2.0 * log_I2 - log_S - log_H) + drift * T) / vol_T
+    f3 = -((2.0 * log_I1 - log_S - log_H) + drift * T) / vol_T
+    f4 = -((log_S + 2.0 * log_I1 - log_H - 2.0 * log_I2) + drift * T) / vol_T
 
     rho = math.sqrt(t1 / T)
     lam = -r + gamma * b + 0.5 * gamma * (gamma - 1.0) * sig2
     kappa = (2.0 * b) / sig2 + (2.0 * gamma - 1.0)
 
-    log_i2_s = math.log(I2 / S)
-    log_i1_s = math.log(I1 / S)
-    log_i1_i2 = math.log(I1 / I2)
-    base_log = log_prefactor + lam * T + gamma * math.log(S)
+    log_i2_s = log_I2 - log_S
+    log_i1_s = log_I1 - log_S
+    log_i1_i2 = log_I1 - log_I2
+    base_log = log_prefactor + lam * T + gamma * log_S
 
     m1 = _scaled_bvn(base_log, e1, f1, rho)
     m2 = _scaled_bvn(base_log + kappa * log_i2_s, e2, f2, rho)
@@ -375,12 +463,16 @@ def _bs2002_psi(
 
 
 def _bs2002_call(S: float, K: float, T: float, r: float, q: float, sigma: float) -> float:
-    """Bjerksund & Stensland (2002) two-step flat-boundary American call approximation."""
+    """Bjerksund & Stensland (2002) two-step flat-boundary American call approximation.
+
+    Note: when r < 0 and beta <= 1.0 (e.g. -0.5*sigma^2 <= r < 0 with q = 0), no finite
+    perpetual trigger B_inf exists in the BS2002 model and the formula reduces to max(eu, S - K).
+    """
     eu = stabilized_bsm_price(S, K, T, r, q, sigma, is_call=True)
-    b = r - q
-    if b >= r and r >= 0.0:
+    if q <= 0.0 and q <= r:
         return eu
 
+    b = r - q
     sig2 = sigma * sigma
     disc = (b / sig2 - 0.5) ** 2 + 2.0 * r / sig2
     if disc < 0.0:
@@ -397,12 +489,20 @@ def _bs2002_call(S: float, K: float, T: float, r: float, q: float, sigma: float)
     t1 = 0.5 * (math.sqrt(5.0) - 1.0) * T
 
     def _boundary(tau: float) -> float:
-        h = -(b * tau + 2.0 * sigma * math.sqrt(tau)) * (K * K) / ((b_inf - b_zero) * b_zero)
-        return b_zero + (b_inf - b_zero) * (1.0 - math.exp(min(h, 50.0)))
+        drift_term = b * tau + 2.0 * sigma * math.sqrt(tau)
+        # When b < 0 and |b|*tau >= 2*sigma*sqrt(tau), h >= 0 breaks the asymptotic exponential
+        # interpolation; clamp smoothly to the perpetual upper trigger b_inf.
+        if drift_term <= 0.0:
+            return b_inf
+        # Keep factors dimensionless so extreme K (> 1e154 or < 1e-154) cannot overflow/underflow K*K
+        h = -drift_term * (K / (b_inf - b_zero)) * (K / b_zero)
+        return b_zero - (b_inf - b_zero) * math.expm1(h)
 
     I1 = _boundary(T - t1)
-    I2 = _boundary(T)
+    I2 = max(_boundary(T), I1)
 
+    if not (math.isfinite(I1) and math.isfinite(I2)) or I1 <= K or I2 <= K:
+        return max(eu, S - K)
     if S >= I2:
         return max(eu, S - K)
 
@@ -443,10 +543,9 @@ def bs2002_american_price(
     Uses the exact McDonald-Schroder put-call transformation for American puts:
         P_am(S, K, T, r, q, sigma) = C_am(K, S, T, q, r, sigma).
     """
-    if S <= 0.0 or K <= 0.0:
-        raise ValueError("S and K must be positive.")
-    if T <= 0.0 or sigma <= 0.0:
-        return max(S - K, 0.0) if is_call else max(K - S, 0.0)
+    S, K, T, r, q, sigma = _validate_american_inputs(S, K, T, r, q, sigma, is_call)
+    if T == 0.0 or sigma == 0.0 or sigma * math.sqrt(T) == 0.0:
+        return _american_zero_vol_price(S, K, T, r, q, is_call)
     if is_call:
         return _bs2002_call(S, K, T, r, q, sigma)
     return _bs2002_call(K, S, T, q, r, sigma)
@@ -473,19 +572,30 @@ def _binomial_backward_induction(
     j = np.arange(steps + 1, dtype=np.float64)
     log_u = math.log(u)
     log_d = math.log(d)
-    spots = S * np.exp(j * log_u + (steps - j) * log_d)
-    values = np.maximum(spots - K, 0.0) if is_call else np.maximum(K - spots, 0.0)
+    log_S = math.log(S)
+    max_log_spot = log_S + steps * max(log_u, log_d)
 
-    # Step backward from i = steps - 1 down to 0
-    inv_u = 1.0 / u
+    if max_log_spot <= 700.0:
+        spots = S * np.exp(j * log_u + (steps - j) * log_d)
+        values = np.maximum(spots - K, 0.0) if is_call else np.maximum(K - spots, 0.0)
+
+        inv_u = 1.0 / u
+        for i in range(steps - 1, -1, -1):
+            values = disc_p * values[1 : i + 2] + disc_q * values[0 : i + 1]
+            spots = spots[1 : i + 2] * inv_u
+            intrinsic = np.maximum(spots - K, 0.0) if is_call else np.maximum(K - spots, 0.0)
+            np.maximum(values, intrinsic, out=values)
+        return float(values[0])
+
+    # Overflow-safe log-spot backward induction (used for puts when lattice tops exceed exp(700))
+    log_K = math.log(K)
+    log_spots = log_S + j * log_u + (steps - j) * log_d
+    values = np.where(log_spots < log_K, np.maximum(K - np.exp(np.minimum(log_spots, log_K)), 0.0), 0.0)
     for i in range(steps - 1, -1, -1):
-        # Continuation value
         values = disc_p * values[1 : i + 2] + disc_q * values[0 : i + 1]
-        # Spot prices at layer i: spots[k] for k=0..i equals previous spots[1..i+1] / u
-        spots = spots[1 : i + 2] * inv_u
-        intrinsic = np.maximum(spots - K, 0.0) if is_call else np.maximum(K - spots, 0.0)
+        log_spots = log_spots[1 : i + 2] - log_u
+        intrinsic = np.where(log_spots < log_K, np.maximum(K - np.exp(np.minimum(log_spots, log_K)), 0.0), 0.0)
         np.maximum(values, intrinsic, out=values)
-
     return float(values[0])
 
 
@@ -500,15 +610,18 @@ def crr_american_price(
     steps: int = 100,
 ) -> float:
     """Cox-Ross-Rubinstein (1979) American option binomial tree pricer."""
-    if S <= 0.0 or K <= 0.0:
-        raise ValueError("S and K must be positive.")
-    if steps < 1:
-        raise ValueError("steps must be >= 1.")
-    if T <= 0.0 or sigma <= 0.0:
-        return max(S - K, 0.0) if is_call else max(K - S, 0.0)
+    S, K, T, r, q, sigma = _validate_american_inputs(S, K, T, r, q, sigma, is_call)
+    steps = _validate_int_steps(steps, 1, "steps")
+    if T == 0.0 or sigma == 0.0 or sigma * math.sqrt(T) == 0.0:
+        return _american_zero_vol_price(S, K, T, r, q, is_call)
 
     dt = T / steps
-    u = math.exp(sigma * math.sqrt(dt))
+    log_u = sigma * math.sqrt(dt)
+    if is_call and math.log(S) + steps * log_u > 700.0:
+        # Exact discrete McDonald-Schroder put-call symmetry avoids exp(709) overflow on call nodes
+        return crr_american_price(K, S, T, q, r, sigma, is_call=False, steps=steps)
+
+    u = math.exp(log_u)
     d = 1.0 / u
     growth = math.exp((r - q) * dt)
     p = (growth - d) / (u - d)
@@ -520,7 +633,10 @@ def crr_american_price(
 def _peizer_pratt_inv2(z: float, n: int) -> float:
     """Peizer-Pratt Method 2 inversion used by Leisen & Reimer (1996)."""
     denom = n + (1.0 / 3.0) + 0.1 / (n + 1.0)
-    term = (z / denom) ** 2 * (n + 1.0 / 6.0)
+    ratio = z / denom
+    if abs(ratio) > 1e150:
+        return 1.0 if z > 0.0 else 0.0
+    term = (ratio * ratio) * (n + 1.0 / 6.0)
     val = 0.5 + math.copysign(0.5 * math.sqrt(-math.expm1(-term)), z)
     return val
 
@@ -536,28 +652,33 @@ def leisen_reimer_american_price(
     steps: int = 101,
 ) -> float:
     """Leisen & Reimer (1996) Peizer-Pratt Method 2 American option binomial tree."""
-    if S <= 0.0 or K <= 0.0:
-        raise ValueError("S and K must be positive.")
-    if steps < 3:
-        raise ValueError("steps must be >= 3.")
+    S, K, T, r, q, sigma = _validate_american_inputs(S, K, T, r, q, sigma, is_call)
+    steps = _validate_int_steps(steps, 3, "steps")
     if steps % 2 == 0:
         steps += 1
-    if T <= 0.0 or sigma <= 0.0:
-        return max(S - K, 0.0) if is_call else max(K - S, 0.0)
+    if T == 0.0 or sigma == 0.0 or sigma * math.sqrt(T) == 0.0:
+        return _american_zero_vol_price(S, K, T, r, q, is_call)
 
     vol_sqrt_t = sigma * math.sqrt(T)
-    d1 = (math.log(S / K) + (r - q + 0.5 * sigma * sigma) * T) / vol_sqrt_t
+    d1 = (_stable_log_ratio(S, K) + (r - q + 0.5 * sigma * sigma) * T) / vol_sqrt_t
     d2 = d1 - vol_sqrt_t
 
     p_prime = _peizer_pratt_inv2(d1, steps)
     p = _peizer_pratt_inv2(d2, steps)
+    if not (0.0 < p < 1.0) or not (0.0 < p_prime < 1.0):
+        return crr_american_price(S, K, T, r, q, sigma, is_call=is_call, steps=steps)
+
     dt = T / steps
     growth = math.exp((r - q) * dt)
     u = growth * (p_prime / p)
     d = growth * ((1.0 - p_prime) / (1.0 - p))
-    if u <= 0.0 or d <= 0.0 or not (0.0 < p < 1.0):
+    if not (math.isfinite(u) and math.isfinite(d) and u > 0.0 and d > 0.0):
         # Fallback to CRR if extreme parameters push LR outside valid tree bounds
         return crr_american_price(S, K, T, r, q, sigma, is_call=is_call, steps=steps)
+
+    if is_call and math.log(S) + steps * max(math.log(u), math.log(d)) > 700.0:
+        return leisen_reimer_american_price(K, S, T, q, r, sigma, is_call=False, steps=steps)
+
     return _binomial_backward_induction(S, K, T, r, u, d, p, steps, is_call)
 
 
@@ -577,6 +698,9 @@ def richardson_lr_american_price(
     Uses first-order Richardson extrapolation `(n_fine * V(n_fine) - n_coarse * V(n_coarse)) / (n_fine - n_coarse)`
     which cancels the smooth O(1/N) free-boundary discretization bias of American LR trees.
     """
+    S, K, T, r, q, sigma = _validate_american_inputs(S, K, T, r, q, sigma, is_call)
+    n_coarse = _validate_int_steps(n_coarse, 3, "n_coarse")
+    n_fine = _validate_int_steps(n_fine, 3, "n_fine")
     if n_coarse % 2 == 0:
         n_coarse += 1
     if n_fine % 2 == 0:

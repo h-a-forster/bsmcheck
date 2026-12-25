@@ -8,7 +8,7 @@
   - `oracle.py` — 80+ digit `mpmath` reference oracle (Black-76 & BSM pricing, 1st/2nd/3rd-order analytical Greeks, certified high-precision implied volatility inversion)
   - `pricing.py` — float64 naive (`scipy.stats.norm.cdf`) vs. tail-stabilized (`erfc`/`erfcx`, OTM-anchored put-call parity) pricers and LRE/ULP diagnostics
   - `iv.py` — float64 implied volatility solvers (naive Newton-Raphson, `scipy.optimize.brentq`, Halley/Householder with asymptotic initial guess, and log-price transformed asymptotic-branch Halley solver)
-  - `greeks.py` — analytical, central finite-difference, and complex-step float64 Greeks for Black-76 and BSM
+  - `greeks.py` — analytical, central finite-difference, and complex-step float64 Greeks for BSM (arbitrary-precision BSM & Black-76 Greeks live in `oracle.py`)
   - `american.py` — American option pricers: Barone-Adesi-Whaley (1987), Bjerksund-Stensland (2002), CRR binomial tree, Leisen-Reimer (1996) Peizer-Pratt binomial tree, and Richardson-extrapolated Leisen-Reimer benchmark
   - `stats.py` — exact Clopper-Pearson binomial confidence intervals and summary metrics
 - `scripts/` — reproducible audit runners, figure generator, and report parity verifier
@@ -35,4 +35,4 @@ python scripts/verify_report_parity.py
 - `scipy.stats.norm.cdf(x)` loses all precision for `x > 8.3` when computing `1 - norm.cdf(x)` and underflows to `0.0` for `x < -38.5`.
 - Complex-step differentiation `Im(f(x + i*h)) / h` requires analytic continuation of `erfc` (`scipy.special.erfc` supports complex inputs) and cannot be blindly applied to `abs()` or real-only `norm.cdf`; moreover, second-order complex-step formulas (`2*(f(x) - Re(f(x + i*h))) / h^2`) still suffer subtractive cancellation for tiny `h`, whereas differentiating the analytic first derivative via complex step (`Im(f'(x + i*h)) / h`) avoids cancellation completely.
 - Bjerksund-Stensland (2002) handles American calls natively and prices American puts via the exact put-call transformation `P_am(S, K, T, r, q, sigma) = C_am(K, S, T, q, r, sigma)`. Barone-Adesi-Whaley (1987) uses its standard direct call and put formulations (which differ by 1-10 bps from put-call symmetry because `K(T) = 1 - exp(-r*T)` depends on `r` rather than `q`).
-- For American calls with `q <= 0` and `r >= 0`, early exercise is never optimal (`C_am = C_eu`); when `r < 0` or `q > 0`, early exercise can have positive value.
+- For American calls with `q <= 0` and `q <= r`, early exercise is never optimal (`C_am = C_eu`); when `r < 0` or `q > 0`, early exercise can have positive value (note that in Bjerksund-Stensland 2002, when `r < 0` and `beta <= 1.0` — e.g. `-0.5*sigma^2 <= r < 0` with `q = 0` — no finite perpetual trigger `B_inf` exists and BS2002 reduces to `max(C_eu, S - K)`).

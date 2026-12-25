@@ -8,13 +8,21 @@ import pytest
 
 from bsmcheck.oracle import oracle_black76_price, oracle_bsm_price
 from bsmcheck.pricing import (
+    _erfcx_diff_positive,
     naive_black76_price,
     naive_bsm_price,
+    normalized_black_otm_float64,
     normalized_black_otm_log_and_ratio,
     stabilized_black76_price,
     stabilized_bsm_price,
 )
-from bsmcheck.stats import clopper_pearson_ci, compute_lre, ulp_distance
+from bsmcheck.stats import (
+    clopper_pearson_ci,
+    compute_lre,
+    relative_error_mp,
+    summarize_array,
+    ulp_distance,
+)
 
 
 @pytest.mark.parametrize(
@@ -89,3 +97,96 @@ def test_stabilized_pricers_avoid_sqrt_fk_overflow() -> None:
     stab_b76 = stabilized_black76_price(S, K, T, r, sigma, is_call=True)
     assert math.isfinite(stab_b76)
     assert compute_lre(stab_b76, exact_b76) > 14.0
+
+
+def test_stabilized_bsm_large_rt_extreme_ratios_and_zero_vol() -> None:
+    """Discounted-coordinate stabilized_bsm_price must handle large r*T, extreme S/K, and sigma==0 without cancellation."""
+    # Large r*T where F = S*exp((r-q)*T) would overflow or df = exp(-r*T) would underflow
+    assert stabilized_bsm_price(100.0, 100.0, 1412.0, 0.5, 0.0, 0.2, True) == 100.0
+    assert stabilized_bsm_price(100.0, 100.0, 1600.0, 0.5, 0.0, 0.2, True) == 100.0
+    p_low = stabilized_bsm_price(100.0, 100.0, 1600.0, 0.5, 0.4, 0.2, True)
+    ex_low = oracle_bsm_price(100.0, 100.0, 1600.0, 0.5, 0.4, 0.2, True)
+    assert compute_lre(p_low, ex_low) > 13.0
+
+    # Extreme F/K ratios where F/K underflows or overflows float64
+    p_b76 = stabilized_black76_price(1e-200, 1e200, 1.0, 0.0, 50.0, True)
+    ex_b76 = oracle_black76_price(1e-200, 1e200, 1.0, 0.0, 50.0, True)
+    assert compute_lre(p_b76, ex_b76) > 12.0
+
+    p_put = stabilized_bsm_price(1e200, 1e-200, 1.0, 0.0, 0.0, 50.0, False)
+    ex_put = oracle_bsm_price(1e200, 1e-200, 1.0, 0.0, 0.0, 50.0, False)
+    assert compute_lre(p_put, ex_put) > 12.0
+
+    # sigma == 0 near ATM must use stabilized intrinsic (monotone in sigma)
+    p0 = stabilized_bsm_price(100.0, 100.0, 1e-15, 0.05, 0.0, 0.0, True)
+    ex0 = oracle_bsm_price(100.0, 100.0, 1e-15, 0.05, 0.0, 0.0, True)
+    assert compute_lre(p0, ex0) > 15.0
+    assert stabilized_bsm_price(100.0, 100.0, 1e-12, 0.05, 0.0, 0.0, True) <= stabilized_bsm_price(
+        100.0, 100.0, 1e-12, 0.05, 0.0, 1e-30, True
+    )
+
+    # Monotonicity in K for large x (no expm1(x) ULP jitter)
+    c_lo = stabilized_bsm_price(0.0003073, 2.682e-8, 500.0, 0.1155, -0.1301, 2.552e-7, True)
+    c_hi = stabilized_bsm_price(0.0003073, 2.682e-8 * (1.0 + 1e-6), 500.0, 0.1155, -0.1301, 2.552e-7, True)
+    assert c_hi <= c_lo
+
+    # Underflowing s = sigma * sqrt(T) in naive pricers must not raise ZeroDivisionError
+    assert naive_bsm_price(100.0, 100.0, 1e-300, 0.0, 0.0, 1e-300, True) == 0.0
+    assert naive_black76_price(100.0, 100.0, 1e-300, 0.0, 1e-300, True) == 0.0
+
+    # B3: when both S_disc and K_disc overflow to +inf, ITM intrinsic must return +inf (not inf - inf = nan)
+    assert math.isinf(stabilized_bsm_price(110.0, 100.0, 10.0, -100.0, -100.0, 0.0, True))
+    assert math.isinf(stabilized_bsm_price(110.0, 100.0, 10.0, -100.0, -100.0, 0.2, True))
+    assert math.isinf(stabilized_bsm_price(90.0, 100.0, 10.0, -100.0, -100.0, 0.0, False))
+    assert math.isinf(stabilized_bsm_price(90.0, 100.0, 10.0, -100.0, -100.0, 0.2, False))
+
+    # Extreme discounting in stabilized_black76_price must return inf/0 cleanly without OverflowError
+    assert math.isinf(stabilized_black76_price(100.0, 100.0, 10.0, -100.0, 0.2, True))
+    assert stabilized_black76_price(100.0, 100.0, 10.0, 100.0, 0.2, True) == 0.0
+
+
+def test_log_and_ratio_extreme_abs_x_and_erfcx_diff_hypot() -> None:
+    """normalized_black_otm_log_and_ratio avoids underflow for abs_x > 1490 and cancellation for large s."""
+    lb, rat = normalized_black_otm_log_and_ratio(1500.0, 60.0)
+    assert math.isfinite(lb) and abs(lb + 750.0) < 1e-4
+    assert math.isfinite(rat) and rat > 0.0
+
+    lb_atm, _ = normalized_black_otm_log_and_ratio(0.0, 20.0)
+    assert lb_atm < 0.0 and abs(lb_atm + 1.523970604832105e-23) / 1.523970604832105e-23 < 1e-10
+
+    lb_tiny, _ = normalized_black_otm_log_and_ratio(1e-12, 20.0)
+    assert abs(lb_tiny + 5e-13) / 5e-13 < 1e-10
+
+    assert _erfcx_diff_positive(1e155, 1e154) > 0.0
+
+
+def test_pricing_and_stats_input_validation_and_edge_cases() -> None:
+    """Reject NaN/Inf/bool/non-bool is_call; verify Clopper-Pearson tiny alpha and summarize_array scaling."""
+    for fn in (naive_bsm_price, stabilized_bsm_price):
+        with pytest.raises(ValueError):
+            fn(math.nan, 100.0, 1.0, 0.05, 0.0, 0.2, True)
+        with pytest.raises(ValueError):
+            fn(True, 100.0, 1.0, 0.05, 0.0, 0.2, True)
+        with pytest.raises(ValueError):
+            fn(100.0, 100.0, 1.0, 0.05, 0.0, 0.2, is_call="false")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        normalized_black_otm_float64(-1.0, 0.5)
+
+    # Clopper-Pearson uses isf(alpha/2) so alpha=1e-16 stays accurate
+    lo, hi = clopper_pearson_ci(0, 100, alpha=1e-16)
+    assert lo == 0.0 and abs(hi - 0.3129478546694859) < 1e-12
+    for bad_cp in ((1.5, 10, 0.05), (True, 10, 0.05), (5, math.inf, 0.05)):
+        with pytest.raises(ValueError):
+            clopper_pearson_ci(*bad_cp)  # type: ignore[arg-type]
+
+    # compute_lre / relative_error_mp reject non-finite exact reference
+    with pytest.raises(ValueError):
+        compute_lre(1.0, float("nan"))
+    with pytest.raises(ValueError):
+        relative_error_mp(1.0, float("inf"))
+
+    # summarize_array handles extreme finite float64 without overflow
+    s = summarize_array([-1e308, 1e308])
+    assert math.isfinite(s["mean"]) and s["p05"] < s["p95"]
+    s2 = summarize_array([1e308, 1e308])
+    assert math.isfinite(s2["mean"]) and math.isfinite(s2["median"])

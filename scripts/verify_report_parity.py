@@ -30,9 +30,9 @@ def main() -> int:
     a3 = summary["audit_3_greeks"]
     a4 = summary["audit_4_american"]
 
-    # Build exact formatted tokens directly from audit_summary.json
+    # Build exact formatted tokens directly from audit_summary.json (every table cell & headline)
     report_checks: list[tuple[str, str]] = [
-        # Audit 1 overall & regimes
+        # Audit 1 overall & Black-76
         ("A1 total contracts", f"{a1['total_contracts']:,}"),
         ("A1 overall naive med LRE", f"{a1['overall']['naive_lre']['median']:.2f}"),
         ("A1 overall naive p05 LRE", f"{a1['overall']['naive_lre']['p05']:.2f}"),
@@ -40,61 +40,129 @@ def main() -> int:
         ("A1 overall stab med LRE", f"{a1['overall']['stabilized_lre']['median']:.2f}"),
         ("A1 overall stab p05 LRE", f"{a1['overall']['stabilized_lre']['p05']:.2f}"),
         ("A1 overall stab min LRE", f"{a1['overall']['stabilized_lre']['min']:.2f}"),
-        ("A1 low_s naive med LRE", f"{a1['regimes']['low_sigma_sqrt_t']['naive_lre']['median']:.2f}"),
-        ("A1 low_s naive med ULP", f"{a1['regimes']['low_sigma_sqrt_t']['naive_ulp_median']:,.1f}"),
-        ("A1 low_s stab med LRE", f"{a1['regimes']['low_sigma_sqrt_t']['stabilized_lre']['median']:.2f}"),
-        ("A1 low_s stab med ULP", f"{a1['regimes']['low_sigma_sqrt_t']['stabilized_ulp_median']:.1f}"),
-        ("A1 ultra_short naive med ULP", f"{a1['regimes']['ultra_short_expiry']['naive_ulp_median']:.1f}"),
+        ("A1 black76 naive med LRE", f"{a1['black76_check']['naive_lre']['median']:.2f}"),
+        ("A1 black76 naive min LRE", f"{a1['black76_check']['naive_lre']['min']:.2f}"),
         ("A1 black76 stab med LRE", f"{a1['black76_check']['stabilized_lre']['median']:.2f}"),
-        # Audit 2 solvers
-        ("A2 total points", f"{a2['total_points']:,}"),
-        ("A2 newton fail pct", f"{a2['solvers']['newton_naive']['failure']['pct']:.2f}%"),
-        ("A2 newton fail k", f"{a2['solvers']['newton_naive']['failure']['k']:,}"),
-        ("A2 newton deep wing fail pct", f"{a2['solvers']['newton_naive']['per_stratum']['deep_otm_wings']['failure']['pct']:.2f}%"),
-        ("A2 newton ultra short fail pct", f"{a2['solvers']['newton_naive']['per_stratum']['ultra_short_expiry']['failure']['pct']:.2f}%"),
-        ("A2 newton extreme vol fail pct", f"{a2['solvers']['newton_naive']['per_stratum']['extreme_vol']['failure']['pct']:.2f}%"),
-        ("A2 newton normal fail pct", f"{a2['solvers']['newton_naive']['per_stratum']['normal']['failure']['pct']:.2f}%"),
-        ("A2 newton med us", f"{a2['solvers']['newton_naive']['latency_us']['median']:.1f}"),
-        ("A2 newton p99 us", f"{a2['solvers']['newton_naive']['latency_us']['p99']:,.1f}"),
-        ("A2 brentq fail pct", f"{a2['solvers']['brentq']['failure']['pct']:.2f}%"),
-        ("A2 brentq med us", f"{a2['solvers']['brentq']['latency_us']['median']:.1f}"),
-        ("A2 brentq p99 us", f"{a2['solvers']['brentq']['latency_us']['p99']:.1f}"),
-        ("A2 halley med us", f"{a2['solvers']['halley_rational']['latency_us']['median']:.1f}"),
-        ("A2 log_halley fail pct", f"{a2['solvers']['log_halley_branch']['failure']['pct']:.2f}%"),
-        ("A2 log_halley med LRE", f"{a2['solvers']['log_halley_branch']['lre']['median']:.2f}"),
-        ("A2 log_halley p05 LRE", f"{a2['solvers']['log_halley_branch']['lre']['p05']:.2f}"),
-        ("A2 log_halley med us", f"{a2['solvers']['log_halley_branch']['latency_us']['median']:.1f}"),
-        ("A2 log_halley p99 us", f"{a2['solvers']['log_halley_branch']['latency_us']['p99']:.1f}"),
-        ("A2 oracle check med LRE", f"{a2['oracle_iv_verification']['log_halley_vs_oracle_lre']['median']:.2f}"),
-        ("A2 oracle check min LRE", f"{a2['oracle_iv_verification']['log_halley_vs_oracle_lre']['min']:.2f}"),
-        # Audit 3 Greeks
-        ("A3 pin gamma ana", f"{a3['scenarios']['near_expiry_atm_pin']['greeks']['gamma']['analytical_rel_err']:.2e}"),
-        ("A3 pin gamma fd best", f"{a3['scenarios']['near_expiry_atm_pin']['greeks']['gamma']['fd_min_rel_err']:.2e}"),
-        ("A3 pin vanna fd best", f"{a3['scenarios']['near_expiry_atm_pin']['greeks']['vanna']['fd_min_rel_err']:.2e}"),
-        ("A3 pin vanna cs@1e-11", f"{a3['scenarios']['near_expiry_atm_pin']['greeks']['vanna']['cs_err_at_1e-11']:.2e}"),
-        ("A3 pin volga fd best", f"{a3['scenarios']['near_expiry_atm_pin']['greeks']['volga']['fd_min_rel_err']:.2e}"),
-        ("A3 pin volga fd@1e-11", f"{a3['scenarios']['near_expiry_atm_pin']['greeks']['volga']['fd_err_at_1e-11']:.2e}"),
-        ("A3 pin volga cs@1e-11", f"{a3['scenarios']['near_expiry_atm_pin']['greeks']['volga']['cs_err_at_1e-11']:.2e}"),
-        ("A3 wing volga fd best", f"{a3['scenarios']['deep_otm_wing']['greeks']['volga']['fd_min_rel_err']:.2e}"),
-        ("A3 wing volga cs@1e-11", f"{a3['scenarios']['deep_otm_wing']['greeks']['volga']['cs_err_at_1e-11']:.2e}"),
-        # Audit 4 American
-        ("A4 total contracts", f"{a4['total_contracts']}"),
-        ("A4 ref med uncert", f"{a4['reference_uncertainty_bps']['median']:.3f}"),
-        ("A4 BAW bias", f"{a4['methods']['BAW_1987']['mean_bias_bps']:+.2f}"),
-        ("A4 BAW MAE", f"{a4['methods']['BAW_1987']['mae_bps']:.2f}"),
-        ("A4 BAW RMSE", f"{a4['methods']['BAW_1987']['rmse_bps']:.2f}"),
-        ("A4 BAW max", f"{a4['methods']['BAW_1987']['max_abs_bps']:.2f}"),
-        ("A4 BAW >5bp", f"{a4['methods']['BAW_1987']['err_gt_5bps']['pct']:.1f}%"),
-        ("A4 BAW med us", f"{a4['methods']['BAW_1987']['latency_us']['median']:.1f}"),
-        ("A4 BS2002 bias", f"{a4['methods']['BS_2002']['mean_bias_bps']:+.2f}"),
-        ("A4 BS2002 MAE", f"{a4['methods']['BS_2002']['mae_bps']:.2f}"),
-        ("A4 BS2002 max", f"{a4['methods']['BS_2002']['max_abs_bps']:.2f}"),
-        ("A4 BS2002 med us", f"{a4['methods']['BS_2002']['latency_us']['median']:.1f}"),
-        ("A4 CRR100 MAE", f"{a4['methods']['CRR_100']['mae_bps']:.2f}"),
-        ("A4 LR101 MAE", f"{a4['methods']['LR_101']['mae_bps']:.2f}"),
-        ("A4 CRR500 MAE", f"{a4['methods']['CRR_500']['mae_bps']:.2f}"),
-        ("A4 LR501 MAE", f"{a4['methods']['LR_501']['mae_bps']:.2f}"),
+        ("A1 black76 stab min LRE", f"{a1['black76_check']['stabilized_lre']['min']:.2f}"),
     ]
+
+    # Audit 1: all 6 per-regime rows (every LRE and ULP cell)
+    for reg_key in (
+        "normal",
+        "deep_wings",
+        "ultra_short_expiry",
+        "extreme_vol",
+        "low_sigma_sqrt_t",
+        "signed_rates",
+    ):
+        reg = a1["regimes"][reg_key]
+        report_checks.extend(
+            [
+                (f"A1 {reg_key} naive med LRE", f"{reg['naive_lre']['median']:.2f}"),
+                (f"A1 {reg_key} naive p05 LRE", f"{reg['naive_lre']['p05']:.2f}"),
+                (f"A1 {reg_key} naive min LRE", f"{reg['naive_lre']['min']:.2f}"),
+                (f"A1 {reg_key} naive med ULP", f"{reg['naive_ulp_median']:,.1f}"),
+                (f"A1 {reg_key} stab med LRE", f"{reg['stabilized_lre']['median']:.2f}"),
+                (f"A1 {reg_key} stab p05 LRE", f"{reg['stabilized_lre']['p05']:.2f}"),
+                (f"A1 {reg_key} stab min LRE", f"{reg['stabilized_lre']['min']:.2f}"),
+                (f"A1 {reg_key} stab med ULP", f"{reg['stabilized_ulp_median']:,.1f}"),
+            ]
+        )
+
+    # Audit 2: overall solvers, CIs, failure reasons, per-stratum breakdown, and oracle IV check
+    report_checks.extend(
+        [
+            ("A2 total points", f"{a2['total_points']:,}"),
+            ("A2 oracle check med LRE", f"{a2['oracle_iv_verification']['log_halley_vs_oracle_lre']['median']:.2f}"),
+            ("A2 oracle check min LRE", f"{a2['oracle_iv_verification']['log_halley_vs_oracle_lre']['min']:.2f}"),
+        ]
+    )
+    for s_key in ("newton_naive", "brentq", "halley_rational", "log_halley_branch"):
+        sv = a2["solvers"][s_key]
+        fl = sv["failure"]
+        report_checks.extend(
+            [
+                (f"A2 {s_key} fail pct", f"{fl['pct']:.2f}%"),
+                (f"A2 {s_key} fail CI", f"[{fl['ci95_low_pct']:.2f}%, {fl['ci95_high_pct']:.2f}%]"),
+                (f"A2 {s_key} fail k", f"{fl['k']:,}"),
+                (f"A2 {s_key} med LRE", f"{sv['lre']['median']:.2f}"),
+                (f"A2 {s_key} p05 LRE", f"{sv['lre']['p05']:.2f}"),
+                (f"A2 {s_key} max rel res", f"{sv['max_rel_price_residual']:.2e}"),
+                (f"A2 {s_key} med us", f"{sv['latency_us']['median']:,.1f}"),
+                (f"A2 {s_key} p99 us", f"{sv['latency_us']['p99']:,.1f}"),
+            ]
+        )
+    for st_key in ("normal", "deep_otm_wings", "ultra_short_expiry", "extreme_vol"):
+        nw_st = a2["solvers"]["newton_naive"]["per_stratum"][st_key]
+        br_st = a2["solvers"]["brentq"]["per_stratum"][st_key]
+        hr_st = a2["solvers"]["halley_rational"]["per_stratum"][st_key]
+        lh_st = a2["solvers"]["log_halley_branch"]["per_stratum"][st_key]
+        report_checks.extend(
+            [
+                (f"A2 {st_key} newton fail", f"{nw_st['failure']['pct']:.2f}%"),
+                (f"A2 {st_key} brentq med us", f"{br_st['latency_us']['median']:.1f}"),
+                (f"A2 {st_key} halley med us", f"{hr_st['latency_us']['median']:.1f}"),
+                (f"A2 {st_key} log_halley med us", f"{lh_st['latency_us']['median']:.1f}"),
+            ]
+        )
+
+    # Audit 3: EVERY row (all 3 scenarios x 3 tracked 2nd-order Greeks = 9 rows x 6 metrics) + price-only CS pitfall
+    for sc_key in ("normal", "near_expiry_atm_pin", "deep_otm_wing"):
+        report_checks.append(
+            (
+                f"A3 {sc_key} gamma_price_cs@1e-11",
+                f"{a3['scenarios'][sc_key]['gamma_price_cs_err_at_1e-11']:.2f}",
+            )
+        )
+        for g_key in ("gamma", "vanna", "volga"):
+            g = a3["scenarios"][sc_key]["greeks"][g_key]
+            report_checks.extend(
+                [
+                    (f"A3 {sc_key} {g_key} ana", f"{g['analytical_rel_err']:.2e}"),
+                    (f"A3 {sc_key} {g_key} fd best", f"{g['fd_min_rel_err']:.2e}"),
+                    (f"A3 {sc_key} {g_key} fd@1e-4", f"{g['fd_err_at_1e-4']:.2e}"),
+                    (f"A3 {sc_key} {g_key} fd@1e-8", f"{g['fd_err_at_1e-8']:.2e}"),
+                    (f"A3 {sc_key} {g_key} fd@1e-11", f"{g['fd_err_at_1e-11']:.2e}"),
+                    (f"A3 {sc_key} {g_key} cs@1e-11", f"{g['cs_err_at_1e-11']:.2e}"),
+                ]
+            )
+
+    # Audit 4: overall methods, CIs, latencies, and all 6 per-subregime MAE cells
+    report_checks.extend(
+        [
+            ("A4 total contracts", f"{a4['total_contracts']}"),
+            ("A4 ref med uncert", f"{a4['reference_uncertainty_bps']['median']:.3f}"),
+            ("A4 ref p95 uncert", f"{a4['reference_uncertainty_bps']['p95']:.2f}"),
+            ("A4 ref max uncert", f"{a4['reference_uncertainty_bps']['max']:.2f}"),
+        ]
+    )
+    for m_key in ("BAW_1987", "BS_2002", "CRR_100", "LR_101", "CRR_500", "LR_501"):
+        m = a4["methods"][m_key]
+        gt5 = m["err_gt_5bps"]
+        gt10 = m["err_gt_10bps"]
+        report_checks.extend(
+            [
+                (f"A4 {m_key} bias", f"{m['mean_bias_bps']:+.2f}"),
+                (f"A4 {m_key} MAE", f"{m['mae_bps']:.2f}"),
+                (f"A4 {m_key} RMSE", f"{m['rmse_bps']:.2f}"),
+                (f"A4 {m_key} p95", f"{m['p95_abs_bps']:.2f}"),
+                (f"A4 {m_key} max", f"{m['max_abs_bps']:.2f}"),
+                (f"A4 {m_key} >5bp CI", f"[{gt5['ci95_low_pct']:.1f}%, {gt5['ci95_high_pct']:.1f}%]"),
+                (f"A4 {m_key} >10bp CI", f"[{gt10['ci95_low_pct']:.1f}%, {gt10['ci95_high_pct']:.1f}%]"),
+                (f"A4 {m_key} med us", f"{m['latency_us']['median']:,.1f}"),
+            ]
+        )
+        for sub_key in (
+            "put_standard_deep_itm",
+            "put_long_dated_high_r",
+            "put_near_boundary",
+            "call_standard_div",
+            "call_long_dated_high_q",
+            "call_near_boundary",
+        ):
+            report_checks.append(
+                (f"A4 {m_key} {sub_key} MAE", f"{m['per_subregime'][sub_key]['mae_bps']:.2f}")
+            )
 
     readme_checks: list[tuple[str, str]] = [
         ("README plain-English header", "## In plain English"),

@@ -123,7 +123,12 @@ def make_fig1(summary: dict, curves: dict) -> None:
     ax2.set_title("B. Precision vs. |d1| (Deep Wings, Ultra-Short, Low vol*sqrt(T))")
     ax2.legend(loc="lower left", fontsize=8.4)
 
-    fig.suptitle("Audit 1: Float64 BSM Pricing Accuracy vs. 110-Digit mpmath Oracle (3,000 Contracts)", fontsize=12.5, fontweight="bold", y=1.01)
+    fig.suptitle(
+        f"Audit 1: Float64 BSM Pricing Accuracy vs. 110-Digit mpmath Oracle ({a1['total_contracts']:,} Contracts)",
+        fontsize=12.5,
+        fontweight="bold",
+        y=1.01,
+    )
     fig.tight_layout()
     fig.savefig(FIG_DIR / "fig1_pricing_lre_census.png")
     plt.close(fig)
@@ -134,7 +139,14 @@ def make_fig2(summary: dict, curves: dict) -> None:
     a2 = summary["audit_2_iv"]
     c2 = curves["audit_2"]
 
-    strata_labels = ["Normal\n(3,000)", "Deep OTM\nWings (3,000)", "Ultra-Short\nExpiry (3,000)", "Extreme Vol\n(3,000)"]
+    n_s = a2["n_per_stratum"]
+    tot_a2 = a2["total_points"]
+    strata_labels = [
+        f"Normal\n({n_s:,})",
+        f"Deep OTM\nWings ({n_s:,})",
+        f"Ultra-Short\nExpiry ({n_s:,})",
+        f"Extreme Vol\n({n_s:,})",
+    ]
     solver_specs = [
         ("newton_naive", "Naive Newton", C_ORANGE),
         ("brentq", "SciPy brentq", C_GOLD),
@@ -162,7 +174,7 @@ def make_fig2(summary: dict, curves: dict) -> None:
     ax1.set_ylabel("Convergence Failure Rate (%)")
     max_fail = max(max(c2["solvers"][s]["failure_pct_by_stratum"]) for s, _, _ in solver_specs)
     ax1.set_ylim(0, max(max_fail * 1.18, 12.0))
-    ax1.set_title("A. Solver Failure Rate by Stress Stratum (N = 12,000)")
+    ax1.set_title(f"A. Solver Failure Rate by Stress Stratum (N = {tot_a2:,})")
     ax1.legend(loc="upper left", fontsize=8.4)
 
     # Panel B: Speed (median & p99 us) vs Overall Failure Rate
@@ -193,10 +205,15 @@ def make_fig2(summary: dict, curves: dict) -> None:
     ax2.invert_yaxis()
     ax2.set_xlabel("Latency per Inversion (µs, log scale; lower is faster)")
     ax2.set_xlim(10.0, max_lat * 55.0)
-    ax2.set_title("B. Latency Profile & Overall Accuracy (All 12,000 Points)")
+    ax2.set_title(f"B. Latency Profile & Overall Accuracy (All {tot_a2:,} Points)")
     ax2.legend(loc="lower right", fontsize=8.4)
 
-    fig.suptitle("Audit 2: Implied Volatility Inversion Shootout Across 12,000 Stress Points", fontsize=12.5, fontweight="bold", y=1.01)
+    fig.suptitle(
+        f"Audit 2: Implied Volatility Inversion Shootout Across {tot_a2:,} Stress Points",
+        fontsize=12.5,
+        fontweight="bold",
+        y=1.01,
+    )
     fig.tight_layout()
     fig.savefig(FIG_DIR / "fig2_iv_inversion_shootout.png")
     plt.close(fig)
@@ -208,9 +225,9 @@ def make_fig3(summary: dict, curves: dict) -> None:
     h = np.asarray(c3["h_grid"], dtype=np.float64)
 
     panels = [
-        ("near_expiry_atm_pin", "gamma", "A. Gamma — ATM Pin (T = 10 min)", True),
-        ("near_expiry_atm_pin", "vanna", "B. Vanna — ATM Pin (T = 10 min)", False),
-        ("deep_otm_wing", "volga", "C. Volga — Deep OTM Wing (d1 = -4.0)", False),
+        ("near_expiry_atm_pin", "gamma", f"A. Gamma — {c3['scenarios']['near_expiry_atm_pin']['label']}", True),
+        ("near_expiry_atm_pin", "vanna", f"B. Vanna — {c3['scenarios']['near_expiry_atm_pin']['label']}", False),
+        ("deep_otm_wing", "volga", f"C. Volga — {c3['scenarios']['deep_otm_wing']['label']}", False),
     ]
 
     fig, axes = plt.subplots(1, 3, figsize=(14.2, 4.7), sharey=True)
@@ -219,7 +236,8 @@ def make_fig3(summary: dict, curves: dict) -> None:
         sc = c3["scenarios"][sc_key]
         fd_err = np.clip(sc["fd_curves"][greek], 1e-16, 1e3)
         cs_err = np.clip(sc["cs_curves"][greek], 1e-16, 1e3)
-        ana_val = max(sc["analytical_err"][greek], 1e-16)
+        ana_raw = sc["analytical_err"][greek]
+        ana_plot = max(ana_raw, 1e-16)
 
         ax.loglog(h, fd_err, color=C_ORANGE, linewidth=2.1, marker="o", markersize=3.2, label="Central FD (bump-and-reprice)")
         if show_price_cs:
@@ -233,7 +251,7 @@ def make_fig3(summary: dict, curves: dict) -> None:
                 label="Price-only 2nd-order CS (cancels!)",
             )
         ax.loglog(h, cs_err, color=C_TEAL, linewidth=2.1, linestyle="-", marker="s", markersize=2.8, label="Complex-step (cancellation-free)")
-        ax.axhline(ana_val, color=C_NAVY, linestyle="--", linewidth=1.4, label=f"Analytical float64 ({ana_val:.1e})")
+        ax.axhline(ana_plot, color=C_NAVY, linestyle="--", linewidth=1.4, label=f"Analytical float64 ({ana_raw:.1e})")
 
         # Mark optimal FD step h*
         best_i = int(np.argmin(fd_err))
@@ -301,7 +319,8 @@ def make_fig4(summary: dict, curves: dict) -> None:
     ax1.set_xticks(positions)
     ax1.set_xticklabels([lbl for _, lbl, _ in method_specs], fontsize=8.4)
     ax1.set_ylabel("Signed Pricing Error (bps of Strike K)")
-    ax1.set_title("A. Signed Error Distribution Across 540 American Contracts")
+    tot_a4 = a4["total_contracts"]
+    ax1.set_title(f"A. Signed Error Distribution Across {tot_a4:,} American Contracts")
     ax1.legend(loc="lower right", fontsize=8.5)
 
     # Panel B: Speed-Accuracy Pareto Frontier (log-log)
@@ -362,7 +381,7 @@ def make_fig4(summary: dict, curves: dict) -> None:
     ax2.set_yscale("log")
     ax2.set_xlabel("Median Pricing Latency per Contract (µs, log scale)")
     ax2.set_ylabel("Mean Absolute Error vs. Richardson LR-2001/4001 (bps, log scale)")
-    ax2.set_title("B. Speed–Accuracy Pareto Frontier (540 Contracts)")
+    ax2.set_title(f"B. Speed–Accuracy Pareto Frontier ({tot_a4:,} Contracts)")
     ax2.set_xlim(min(p["median_us"] for p in pts_sorted) * 0.55, max(p["median_us"] for p in pts_sorted) * 6.5)
     ax2.set_ylim(min(p["mae_bps"] for p in pts_sorted) * 0.45, max(p["mae_bps"] for p in pts_sorted) * 2.2)
     ax2.legend(loc="upper right", fontsize=8.5)

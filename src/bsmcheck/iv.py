@@ -22,11 +22,14 @@ from scipy.stats import norm
 
 from bsmcheck.pricing import (
     _geom_mean,
+    _safe_discounted,
+    _stabilized_bsm_intrinsic,
     _stable_log_ratio,
     naive_black76_price,
     normalized_black_otm_float64,
     normalized_black_otm_log_and_ratio,
     stabilized_black76_price,
+    stabilized_bsm_price,
 )
 
 _SQRT_2 = math.sqrt(2.0)
@@ -44,6 +47,15 @@ class IVResult:
     reason: str = "ok"
 
 
+def _validate_solver_params(tol: float, max_iter: int, *, allow_zero_tol: bool = False) -> None:
+    if isinstance(tol, bool) or not math.isfinite(tol):
+        raise ValueError("invalid_solver_params")
+    if ((tol < 0.0) if allow_zero_tol else (tol <= 0.0)) or tol >= 1.0:
+        raise ValueError("invalid_solver_params")
+    if isinstance(max_iter, bool) or not isinstance(max_iter, int) or max_iter < 1:
+        raise ValueError("invalid_solver_params")
+
+
 def _prepare_forward_and_otm(
     target_price: float,
     S_or_F: float,
@@ -57,30 +69,74 @@ def _prepare_forward_and_otm(
     """Return (F, df, abs_x, beta_target, log_beta_target, rem_target, scale) or raise ValueError."""
     if model not in ("bsm", "black76"):
         raise ValueError(f"Unknown model {model!r}; expected 'bsm' or 'black76'.")
-    if not all(math.isfinite(v) for v in (target_price, S_or_F, K, T, r, q)):
-        raise ValueError("All numeric inputs must be finite.")
+    if not isinstance(is_call, bool):
+        raise ValueError("is_call must be a bool.")
+    for name, val in (
+        ("target_price", target_price),
+        ("S_or_F", S_or_F),
+        ("K", K),
+        ("T", T),
+        ("r", r),
+        ("q", q),
+    ):
+        if isinstance(val, bool) or not math.isfinite(val):
+            raise ValueError(f"{name} must be a finite real number.")
     if S_or_F <= 0.0 or K <= 0.0 or T <= 0.0:
         raise ValueError("Underlying, strike K, and expiry T must be positive.")
-    df = math.exp(-r * T)
-    F = S_or_F * math.exp((r - q) * T) if model == "bsm" else S_or_F
-    x = _stable_log_ratio(S_or_F, K) + (r - q) * T if model == "bsm" else _stable_log_ratio(F, K)
-    intrinsic = df * K * (max(math.expm1(x), 0.0) if is_call else max(-math.expm1(x), 0.0))
-    upper = S_or_F * math.exp(-q * T) if model == "bsm" and is_call else df * (F if is_call else K)
-    if not (math.isfinite(F) and math.isfinite(df) and math.isfinite(intrinsic) and math.isfinite(upper)):
+
+    try:
+        df = math.exp(-r * T)
+    except OverflowError as exc:
+        raise ValueError("Overflow in forward or discount factor.") from exc
+
+    if model == "bsm":
+        x = _stable_log_ratio(S_or_F, K) + (r - q) * T
+        S_disc, log_S_disc = _safe_discounted(S_or_F, q, T)
+        K_disc, log_K_disc = _safe_discounted(K, r, T)
+        try:
+            F = S_or_F * math.exp((r - q) * T)
+        except OverflowError as exc:
+            raise ValueError("Overflow in forward or discount factor.") from exc
+        intrinsic = _stabilized_bsm_intrinsic(S_disc, K_disc, x, is_call)
+        upper = S_disc if is_call else K_disc
+        disc_scale = _geom_mean(S_disc, K_disc) if (math.isfinite(S_disc) and math.isfinite(K_disc)) else math.inf
+        log_disc_scale = 0.5 * (log_S_disc + log_K_disc)
+    else:
+        F = S_or_F
+        x = _stable_log_ratio(F, K)
+        K_disc = df * K
+        F_disc = df * F
+        intrinsic = df * (max(F - K, 0.0) if is_call else max(K - F, 0.0))
+        upper = F_disc if is_call else K_disc
+        disc_scale = df * _geom_mean(F, K)
+        log_disc_scale = -r * T + 0.5 * (math.log(F) + math.log(K))
+
+    if not (
+        math.isfinite(F)
+        and math.isfinite(df)
+        and df > 0.0
+        and F > 0.0
+        and math.isfinite(intrinsic)
+        and math.isfinite(upper)
+        and math.isfinite(disc_scale)
+        and disc_scale > 0.0
+    ):
         raise ValueError("Overflow in forward or discount factor.")
     if target_price <= intrinsic or target_price >= upper:
         raise ValueError("Target price is outside strict no-arbitrage bounds.")
+
     otm_disc = target_price - intrinsic
     scale = _geom_mean(F, K)
-    otm_undisc = otm_disc / df
-    beta_target = otm_undisc / scale
+    if not (math.isfinite(scale) and scale > 0.0):
+        raise ValueError("Overflow in forward or discount factor.")
+    beta_target = otm_disc / disc_scale
     # Full 53-bit log(beta_target) in normal range; underflow-free log arithmetic for subnormals
     if beta_target > 1e-290:
         log_beta_target = math.log(beta_target)
     else:
-        log_beta_target = math.log(otm_disc) + r * T - 0.5 * (math.log(F) + math.log(K))
-    # Cancellation-free upper-bound gap (beta_max - beta_target) = (upper - target_price) / (df * scale)
-    rem_target = ((upper - target_price) / df) / scale
+        log_beta_target = math.log(otm_disc) - log_disc_scale
+    # Cancellation-free upper-bound gap (beta_max - beta_target) = (upper - target_price) / disc_scale
+    rem_target = (upper - target_price) / disc_scale
     return F, df, abs(x), beta_target, log_beta_target, rem_target, scale
 
 
@@ -99,13 +155,16 @@ def iv_newton_naive(
 ) -> IVResult:
     """Textbook unbracketed Newton-Raphson solver using naive norm.cdf pricer."""
     try:
+        _validate_solver_params(tol, max_iter)
+        if isinstance(initial_guess, bool) or not math.isfinite(initial_guess) or initial_guess <= 0.0:
+            raise ValueError("invalid_solver_params")
         F, df, _, _, _, _, _ = _prepare_forward_and_otm(target_price, S_or_F, K, T, r, q, is_call, model)
     except ValueError as exc:
         return IVResult(math.nan, False, 0, str(exc))
 
     sigma = initial_guess
     sqrt_t = math.sqrt(T)
-    ln_fk = math.log(F / K)
+    ln_fk = _stable_log_ratio(F, K)
 
     for it in range(1, max_iter + 1):
         if not math.isfinite(sigma) or sigma <= 0.0 or sigma > 1e4:
@@ -125,9 +184,9 @@ def iv_newton_naive(
         sigma_next = sigma - step
         if not math.isfinite(sigma_next) or sigma_next <= 0.0:
             return IVResult(math.nan, False, it, "non_positive_step")
-        if abs(step) <= tol * max(1.0, sigma):
+        if abs(step) <= tol * sigma:
             final_price = naive_black76_price(F, K, T, r, sigma_next, is_call=is_call)
-            if abs(final_price - target_price) <= 1e-8 * max(1.0, target_price):
+            if abs(final_price - target_price) <= 1e-8 * target_price:
                 return IVResult(sigma_next, True, it, "ok")
         sigma = sigma_next
 
@@ -149,23 +208,32 @@ def iv_brentq(
 ) -> IVResult:
     """Safeguarded Brent root-finder (`scipy.optimize.brentq`) on raw stabilized price."""
     try:
+        _validate_solver_params(xtol, max_iter, allow_zero_tol=True)
+        _validate_solver_params(rtol, max_iter)
         F, _, _, _, _, _, _ = _prepare_forward_and_otm(target_price, S_or_F, K, T, r, q, is_call, model)
     except ValueError as exc:
         return IVResult(math.nan, False, 0, str(exc))
 
     def obj(sig: float) -> float:
+        if model == "bsm":
+            return stabilized_bsm_price(S_or_F, K, T, r, q, sig, is_call=is_call) - target_price
         return stabilized_black76_price(F, K, T, r, sig, is_call=is_call) - target_price
 
-    lo = 1e-9
-    hi = 5.0
-    f_lo = obj(lo)
-    while f_lo > 0.0 and lo > 1e-15:
-        lo *= 0.1
+    inv_sqrt_t = 1.0 / math.sqrt(T)
+    lo = min(1e-9, 1e-9 * inv_sqrt_t)
+    hi = max(5.0, 5.0 * inv_sqrt_t)
+    max_hi = max(200.0, 200.0 * inv_sqrt_t)
+    try:
         f_lo = obj(lo)
-    f_hi = obj(hi)
-    while f_hi < 0.0 and hi < 200.0:
-        hi *= 2.0
+        while f_lo > 0.0 and lo > 1e-300:
+            lo *= 0.1
+            f_lo = obj(lo)
         f_hi = obj(hi)
+        while f_hi < 0.0 and hi < max_hi:
+            hi *= 2.0
+            f_hi = obj(hi)
+    except (ValueError, OverflowError) as exc:
+        return IVResult(math.nan, False, 0, str(exc))
 
     if f_lo == 0.0:
         return IVResult(lo, True, 1, "ok")
@@ -174,8 +242,9 @@ def iv_brentq(
     if f_lo * f_hi > 0.0:
         return IVResult(math.nan, False, 0, "bracket_failed")
 
+    eff_xtol = min(xtol, max(lo * rtol, 1e-300)) if xtol > 0.0 else max(lo * rtol, 1e-300)
     try:
-        root, info = brentq(obj, lo, hi, xtol=xtol, rtol=rtol, maxiter=max_iter, full_output=True)
+        root, info = brentq(obj, lo, hi, xtol=eff_xtol, rtol=rtol, maxiter=max_iter, full_output=True)
         return IVResult(float(root), bool(info.converged), int(info.iterations), "ok")
     except (ValueError, RuntimeError) as exc:
         return IVResult(math.nan, False, max_iter, str(exc))
@@ -196,7 +265,7 @@ def _initial_s_guess_raw(abs_x: float, beta_target: float) -> float:
             u = -2.0 * math.log(max(beta_target * _SQRT_2PI, 1e-300))
             denom = max(u - 1.5 * math.log(max(u, 1.0)), 0.25)
             s_est = abs_x / math.sqrt(denom)
-            return min(max(s_est, 1e-6), s_inflect)
+            return min(max(s_est, 1e-300), s_inflect)
         return 0.5 * s_inflect
 
     # Upper branch: approach beta_max = exp(-abs_x / 2)
@@ -222,6 +291,7 @@ def iv_halley_rational(
 ) -> IVResult:
     """Safeguarded third-order Halley solver on raw normalized stabilized OTM price."""
     try:
+        _validate_solver_params(tol, max_iter)
         _, _, abs_x, beta_target, log_beta_target, rem_target, _ = _prepare_forward_and_otm(
             target_price, S_or_F, K, T, r, q, is_call, model
         )
@@ -243,6 +313,7 @@ def iv_halley_rational(
     if beta_target <= 0.0:
         return IVResult(math.nan, False, 0, "beta_underflow")
 
+    err_scale = min(beta_target, rem_target) if rem_target > 0.0 else beta_target
     s = _initial_s_guess_raw(abs_x, beta_target)
     s_lo = 0.0
     s_hi = math.inf
@@ -255,9 +326,9 @@ def iv_halley_rational(
         else:
             s_hi = min(s_hi, s)
 
-        if abs(diff) <= tol * beta_target:
+        if abs(diff) <= tol * err_scale:
             return IVResult(s / sqrt_t, True, it, "ok")
-        if math.isfinite(s_hi) and s_lo > 0.0 and (s_hi - s_lo) <= tol * max(s, 1e-15):
+        if math.isfinite(s_hi) and s_lo > 0.0 and (s_hi - s_lo) <= tol * max(s, 1e-300):
             return IVResult(s / sqrt_t, True, it, "ok")
 
         expo = -0.5 * ((abs_x / s) ** 2 + 0.25 * s * s)
@@ -284,6 +355,11 @@ def iv_halley_rational(
         step = ratio_f / denom if abs(denom) > 1e-12 else ratio_f
         s_next = s - step
 
+        if abs(step) <= tol * max(s, 1e-300) and (
+            abs(diff) <= 1e-6 * err_scale or (math.isfinite(s_hi) and s_lo > 0.0 and (s_hi - s_lo) <= 1e-6 * s)
+        ):
+            return IVResult(s_next / sqrt_t, True, it, "ok")
+
         if not (s_lo < s_next < s_hi):
             if math.isfinite(s_hi):
                 s_next = 0.5 * (s_lo + s_hi)
@@ -292,10 +368,6 @@ def iv_halley_rational(
             else:
                 s_next = s * 2.0
 
-        if abs(s_next - s) <= tol * max(s, 1e-15) and (
-            abs(diff) <= 1e-6 * beta_target or (math.isfinite(s_hi) and s_lo > 0.0 and (s_hi - s_lo) <= 1e-6 * s)
-        ):
-            return IVResult(s_next / sqrt_t, True, it, "ok")
         s = s_next
 
     return IVResult(math.nan, False, max_iter, "max_iter_exceeded")
@@ -324,6 +396,7 @@ def iv_log_halley_branch(
       direct Halley near the inflection point, with strict bracket safeguarding.
     """
     try:
+        _validate_solver_params(tol, max_iter)
         _, _, abs_x, beta_target, log_beta_target, rem_target, _ = _prepare_forward_and_otm(
             target_price, S_or_F, K, T, r, q, is_call, model
         )
@@ -350,15 +423,17 @@ def iv_log_halley_branch(
         s_lo = 0.0
         s_hi = s_c
 
-        # Asymptotic lower-branch seed in log-space
+        # Asymptotic lower-branch seed in log-space, guaranteed strictly inside (0, s_c)
         u = -2.0 * (log_beta_target + math.log(_SQRT_2PI))
         if u > 4.0:
             denom = max(u - 1.5 * math.log(u), 0.25)
             s = min(abs_x / math.sqrt(denom), 0.99 * s_c)
         else:
             s = 0.5 * s_c
-        s = max(s, 1e-12)
+        if not (0.0 < s < s_c):
+            s = 0.5 * s_c
 
+        log_beta = -math.inf
         for it in range(1, max_iter + 1):
             log_beta, g1 = normalized_black_otm_log_and_ratio(abs_x, s)
             g = log_beta - log_beta_target
@@ -367,7 +442,7 @@ def iv_log_halley_branch(
             else:
                 s_hi = min(s_hi, s)
 
-            if abs(g) <= tol or (s_lo > 0.0 and (s_hi - s_lo) <= tol * max(s, 1e-15)):
+            if abs(g) <= tol or (s_lo > 0.0 and (s_hi - s_lo) <= tol * max(s, 1e-300)):
                 return IVResult(s / sqrt_t, True, it, "ok")
 
             if not math.isfinite(g1) or g1 <= 0.0:
@@ -382,13 +457,14 @@ def iv_log_halley_branch(
             step = newton_step / denom if denom > 0.1 else newton_step
             s_next = s - step
 
-            if not (s_lo < s_next < s_hi):
-                s_next = 0.5 * (s_lo + s_hi)
-
-            if abs(s_next - s) <= tol * max(s, 1e-15) and (
+            if abs(step) <= tol * max(s, 1e-300) and (
                 abs(g) <= 1e-6 or (s_lo > 0.0 and (s_hi - s_lo) <= 1e-6 * s)
             ):
                 return IVResult(s_next / sqrt_t, True, it, "ok")
+
+            if not (s_lo < s_next < s_hi):
+                s_next = 0.5 * (s_lo + s_hi)
+
             s = s_next
 
         conv = abs(log_beta - log_beta_target) <= 1e-10
@@ -433,7 +509,7 @@ def iv_log_halley_branch(
             else:
                 s_hi = min(s_hi, s)
 
-            if abs(f) <= tol or (math.isfinite(s_hi) and (s_hi - s_lo) <= tol * max(s, 1e-15)):
+            if abs(f) <= tol or (math.isfinite(s_hi) and (s_hi - s_lo) <= tol * max(s, 1e-300)):
                 return IVResult(s / sqrt_t, True, it, "ok")
 
             # f''(s) / f'(s) = (beta'' / beta') + f'(s)
@@ -452,7 +528,7 @@ def iv_log_halley_branch(
                 s_hi = min(s_hi, s)
 
             if abs(diff) <= tol * beta_target or (
-                math.isfinite(s_hi) and (s_hi - s_lo) <= tol * max(s, 1e-15)
+                math.isfinite(s_hi) and (s_hi - s_lo) <= tol * max(s, 1e-300)
             ):
                 return IVResult(s / sqrt_t, True, it, "ok")
 
@@ -466,13 +542,14 @@ def iv_log_halley_branch(
                 s_next = s - step
             res_ok = abs(diff) <= 1e-6 * beta_target
 
-        if not (s_lo < s_next < s_hi):
-            s_next = 0.5 * (s_lo + s_hi) if math.isfinite(s_hi) else s * 2.0
-
-        if abs(s_next - s) <= tol * max(s, 1e-15) and (
+        if abs(s_next - s) <= tol * max(s, 1e-300) and (
             res_ok or (math.isfinite(s_hi) and (s_hi - s_lo) <= 1e-6 * s)
         ):
             return IVResult(s_next / sqrt_t, True, it, "ok")
+
+        if not (s_lo < s_next < s_hi):
+            s_next = 0.5 * (s_lo + s_hi) if math.isfinite(s_hi) else s * 2.0
+
         s = s_next
 
     return IVResult(s / sqrt_t, False, max_iter, "max_iter_exceeded")
